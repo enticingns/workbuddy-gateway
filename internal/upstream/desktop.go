@@ -1,12 +1,12 @@
-// desktop.go 桌面客户端行为指纹上报（版本按 realm 分档：CN 5.11.3 / global 5.11.4）。
+// desktop.go 桌面客户端行为指纹上报（版本按 realm 分档：CN 5.12.3 / global 5.12.3）。
 //
 // 来源：2026-09-12 Sunny 抓包实测（data/desktop-task-protocol.md）。桌面端点亮
 // 「需电脑端」类任务的关键不是独立端点，而是同一 POST /v2/report 通道上
 // **不同的客户端指纹**：
 //
 //	POST https://copilot.tencent.com/v2/report        ← chatBase（CLI 上报走 billingBase）
-//	User-Agent: WorkBuddy/5.11.3 WorkBuddy/5.11.3 CLI/2.176.0          （CN 真机）
-//	            workbuddy-ai/5.11.4 workbuddy-ai/5.11.4 CLI/2.176.0    （global 真机，5.11.4）
+//	User-Agent: WorkBuddy/5.12.3 WorkBuddy/5.12.3 CLI/2.181.0          （CN）
+//	            workbuddy-ai/5.12.3 workbuddy-ai/5.12.3 CLI/2.181.0    （global）
 //	X-Domain: copilot.tencent.com, X-Product: SaaS, X-User-Id: <uid>
 //	Body: [ {...event...} ]                           ← 数组
 //
@@ -42,17 +42,17 @@ const (
 	desktopReportPath    = "/v2/report"
 	desktopAppearanceSet = "/v2/user-asset/appearance/set"
 
-	// 桌面端指纹按 realm 分档（真机抓包基线 2026-11-21）：
-	//   CN     5.11.3 / commit ecace0f7… / releaseDate 1794502175226
-	//   global 5.11.4 / commit 0026dff0… / releaseDate 1794817062903
+	// 桌面端指纹按 realm 分档（安装包 product.json 核对 2026-12-09）：
+	//   CN     5.12.3 / commit ecf7b820… / releaseDate 1796233767233
+	//   global 5.12.3 / commit 0c00400a… / releaseDate 1796361597057
 	// 版本号与 UA 由 headers.go 的 clientVersionFor/cliVersionFor/userAgent 统一提供，
 	// 这里只补 report 事件体里那两个 headers.go 不覆盖的字段。
-	// global 的 commit/releaseDate 取自 2026-11-21 国际版 5.11.4 真机 /v2/report 实测值
-	// （releaseDate 是 product.json 的 date 按本地时区 +08:00 解析的毫秒数，与官方一致）。
-	desktopCommitCN          = "ecace0f7028166695994300182295329b8b95449"
-	desktopCommitGlobal      = "0026dff06ce8414140e6f2fa731049855c3ecc6f"
-	desktopReleaseDateCN     = int64(1794502175226)
-	desktopReleaseDateGlobal = int64(1794817062903)
+	// releaseDate 是 product.json 的 date（UTC，带 Z）的毫秒 epoch——与真机 /v2/report
+	// 上报值逐位一致（口径用 5.9.4 的 date/上报值对校验过：1793288804029）。
+	desktopCommitCN          = "ecf7b820832c1ea9d8139651012fe64f67514636"
+	desktopCommitGlobal      = "0c00400aa0ad242b3dee2db21d6260361b230804"
+	desktopReleaseDateCN     = int64(1796233767233)
+	desktopReleaseDateGlobal = int64(1796361597057)
 )
 
 // desktopCommitFor 按账号 realm 取桌面指纹的 commit（各自安装包 product.json 的 commit）。
@@ -64,7 +64,7 @@ func desktopCommitFor(a *auth.Auth) string {
 }
 
 // desktopReleaseDateFor 按账号 realm 取桌面指纹的 releaseDate：product.json 的 date
-// 按本地时区解析成毫秒时间戳（与真机上报值逐位一致：CN 1794502175226 / global 1793288804029）。
+// 的毫秒 epoch（与真机上报值逐位一致：CN 1796233767233 / global 1796361597057）。
 func desktopReleaseDateFor(a *auth.Auth) int64 {
 	if a != nil && a.IsGlobal() {
 		return desktopReleaseDateGlobal
@@ -87,7 +87,7 @@ type DesktopEvent map[string]any
 
 // desktopFingerprint 公共桌面指纹字段（注入每个事件，覆盖同名业务键）。
 // 版本/commit/releaseDate 按 realm 取值，与 headers.go 的出站 UA 同源，
-// 避免出现「UA 说 5.11.4、上报体说 5.9.2」这种自相矛盾的身份。
+// 避免出现「UA 说一个版本、上报体说另一个版本」这种自相矛盾的身份。
 func (c *Client) desktopFingerprint(a *auth.Auth) map[string]any {
 	now := time.Now().UnixMilli()
 	ver := c.clientVersionFor(a)

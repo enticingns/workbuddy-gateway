@@ -120,10 +120,10 @@ func TestChatHeadersMatchCapturedBaseline(t *testing.T) {
 		t.Errorf("Accept = %q, want application/json（官方 chat 实测值）", got)
 	}
 	if got := cn.Get("X-Private-Data"); got != "false" {
-		t.Errorf("CN X-Private-Data = %q, want false（5.11.3 实测）", got)
+		t.Errorf("CN X-Private-Data = %q, want false（5.11.3 起实测）", got)
 	}
 	if cn.Get("baggage") == "" || cn.Get("X-Agent-Runtime") != "local-agent" {
-		t.Errorf("CN 应带 baggage + X-Agent-Runtime: local-agent（5.11.3 实测），got baggage=%q runtime=%q",
+		t.Errorf("CN 应带 baggage + X-Agent-Runtime: local-agent（5.11.3 起实测），got baggage=%q runtime=%q",
 			cn.Get("baggage"), cn.Get("X-Agent-Runtime"))
 	}
 	// 链路三套格式同源：traceparent/b3 必须复用 X-B3-TraceId/SpanId/ParentSpanId。
@@ -220,7 +220,8 @@ func TestXDomainFollowsHost(t *testing.T) {
 //     portal、mcp 等路径 300+ 条全命中）；
 //   - intl 5.9.4：chat + 全量路径一条都不带（11-08 基线 154 条同样零命中）；
 //   - intl 5.11.4：全部请求都带 `5.11.4` / `windows` / `workbuddy-ai`
-//     （11-21 启动期 57 条全命中，含 /v2/report、billing）。
+//     （11-21 启动期 57 条全命中，含 /v2/report、billing）；
+//   - 两域 5.12.3：门控不变（>= 5.11 即下发），版本段自动取 5.12.3。
 func TestXClientHeadersGatedByVersion(t *testing.T) {
 	cases := []struct {
 		name     string
@@ -230,17 +231,17 @@ func TestXClientHeadersGatedByVersion(t *testing.T) {
 		wantProd string
 	}{
 		{
-			name:     "CN 默认 5.11.3 → 带三头",
+			name:     "CN 默认 5.12.3 → 带三头",
 			client:   &Client{},
 			auth:     &auth.Auth{UID: "u1", AccessToken: "at"},
-			wantVer:  "5.11.3",
+			wantVer:  "5.12.3",
 			wantProd: "WorkBuddy",
 		},
 		{
-			name:     "intl 默认 5.11.4 → 带三头，产品段 workbuddy-ai",
+			name:     "intl 默认 5.12.3 → 带三头，产品段 workbuddy-ai",
 			client:   &Client{},
 			auth:     &auth.Auth{UID: "u2", AccessToken: "at", Domain: "www.workbuddy.ai"},
-			wantVer:  "5.11.4",
+			wantVer:  "5.12.3",
 			wantProd: "workbuddy-ai",
 		},
 		{
@@ -294,8 +295,8 @@ func TestXClientHeadersGatedByVersion(t *testing.T) {
 		t.Fatalf("new request: %v", err)
 	}
 	(&Client{}).BillingHeaders(breq, &auth.Auth{UID: "u5", AccessToken: "at"})
-	if got := breq.Header.Get("X-Client-Version"); got != "5.11.3" {
-		t.Errorf("billing X-Client-Version = %q, want 5.11.3", got)
+	if got := breq.Header.Get("X-Client-Version"); got != "5.12.3" {
+		t.Errorf("billing X-Client-Version = %q, want 5.12.3", got)
 	}
 }
 

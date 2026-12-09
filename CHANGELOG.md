@@ -5,6 +5,57 @@
 
 ---
 
+## 2026-12-09：v1.16.0-panel · 两域客户端同步到 5.12.3 / CLI 2.181.0
+
+两域本轮**同版本**：桌面端 `5.11.3`(CN) / `5.11.4`(intl) → 两域均为 **`5.12.3`**，
+内嵌 CLI `2.176.0` → **`2.181.0`**。
+
+| | CN | 国际 |
+|---|---|---|
+| 桌面端 | **5.12.3**（`5.12.3.45538627-ecf7b820`） | **5.12.3**（`5.12.3.45607466-0c00400a`） |
+| 内嵌 CLI | **2.181.0** | **2.181.0** |
+| commit | `ecf7b820832c1ea9d8139651012fe64f67514636` | `0c00400aa0ad242b3dee2db21d6260361b230804` |
+| date（UTC） | `2026-12-02T17:49:27.233Z` | `2026-12-04T05:19:57.057Z` |
+| 上报 `releaseDate` | `1796233767233` | `1796361597057` |
+
+核对方式（不依赖抓包）：
+
+- 两域 `win32-x64-user.stable` 清单版本分别为 `5.12.3.45538627-ecf7b820` /
+  `5.12.3.45607466-0c00400a`；下载到的两个安装包 SHA256
+  （`490454c9…` / `fd51dec3…`）与清单 `stable.hashes.exe` **逐位一致**；
+- 安装包内 `resources/app.asar.unpacked/cli/product.json` 取 `genieVersion` / `commit` / `date`，
+  同级 `cli/package.json` 取 `version`（CLI `2.181.0`）；
+- `releaseDate` 口径 = `date`（带 Z 的 UTC）的毫秒 epoch。该口径用上一轮 5.9.4 的
+  `date=2026-10-29T15:46:44.029Z` ↔ 上报值 `1793288804029` 反查验证，逐位吻合。
+
+### 头族核对：无协议层变化，只有 SDK 指纹版本
+
+5.12 安装包内逐个比对网关仿真的头族，**没有增删**：
+
+- 桌面壳 `buildVlmGatewayHeaders` 仍是
+  `User-Agent: [WorkBuddy/<ver>, WorkBuddy/<ver>, CLI/<cli>]`（chat 首段恒 `WorkBuddy`），
+  `X-IDE-*` / `X-Product=SaaS` / `X-Private-Data` / `X-Agent-Intent` / `X-Agent-Purpose` /
+  `x-requested-with` / `X-Conversation-*` / `acp-connection-id` 全部保留；
+- 通用 REST 拦截器仍按 `applicationName/productVersion` + `platform/platformVersion` + 扩展段
+  组装 UA，即非 chat RPC 首段跟随 `applicationName` 的规则未变；
+- 内嵌 CLI 的 openai-node `X-Stainless-*` 头族仍在，**唯一实质变化**是
+  `X-Stainless-Package-Version` 由 `6.25.0` 升到 **`7.39.0`**；
+- Electron 版本两轮都是 `37.10.3-43`（与 5.11.4 安装包逐字相同），故
+  `X-Stainless-Runtime-Version` 仍取 `v22.21.1`，未动。
+
+### 代码变更
+
+- `internal/upstream/headers.go`：默认版本改为 CN/global 均 `5.12.3`、CLI 均 `2.181.0`；
+  `stainlessPackageVersion` `6.25.0` → `7.39.0`。
+- `internal/upstream/desktop.go`：两域 `commit` / `releaseDate` 换成 5.12.3 值。
+- 测试期望同步（`headers_test` / `useragent_test` / `desktop_test` / `shortua_test`）。
+- README 版本表与「跟随官方版本」一节更新（含「改配置不影响 commit/releaseDate 指纹」的说明）。
+
+> 说明：本轮未做真机抓包，结论来自官方清单 + 安装包解包比对。若后续发现上游对 5.12
+> 有新的通道校验，再按既有流程补一轮抓包复核。
+
+---
+
 ## 2026-11-21：v1.15.0-panel · 国际客户端 5.9.4 → 5.11.4 的抓包复核 + UA 首段/链路头对齐
 
 国际线这次跳了两档：桌面端 **5.9.4 → 5.11.4**，内嵌 CLI **2.165.0 → 2.176.0**（与国内线同版本）。

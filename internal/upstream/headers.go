@@ -2,7 +2,8 @@
 // 规则来自 docs/api-reference.md §0/§4/§6，出站头族以真机抓包（2026-10-28，
 // CN 5.9.3 / intl 5.8.4 双域全量请求）为基准；2026-11-02 按客户端 5.9.4 跟进版本号；
 // 2026-11-16 按 CN 5.11.3 / intl 5.9.4 真机抓包复核（新增 X-Client-* 三头）；
-// 2026-11-21 按 intl 5.11.4 真机抓包复核（UA 首段改为 applicationName）。
+// 2026-11-21 按 intl 5.11.4 真机抓包复核（UA 首段改为 applicationName）；
+// 2026-12-09 跟进两域 5.12.3 / CLI 2.181.0（安装包解包核对，头族无变化）。
 package upstream
 
 import (
@@ -17,21 +18,22 @@ import (
 )
 
 const (
-	// 官方分发包实测版本（2026-11-21：安装包解包 + 官方 saas/version.json 清单 + 真机抓包复核）
-	// ——两域各自一轨，同一时刻可以不同版本：
-	//   CN     桌面 5.11.3（commit ecace0f）/ 内嵌 CLI 2.176.0
-	//   global 桌面 5.11.4（commit 0026dff）/ 内嵌 CLI 2.176.0
+	// 官方分发包实测版本（2026-12-09：安装包解包 + 官方 saas/version.json 清单）
+	// ——两域各自一轨，同一时刻可以不同版本；本轮两域同为 5.12.3：
+	//   CN     桌面 5.12.3（commit ecf7b82）/ 内嵌 CLI 2.181.0
+	//   global 桌面 5.12.3（commit 0c00400）/ 内嵌 CLI 2.181.0
 	// 变更史：2026-10-28 global 5.8.4 / CLI 2.161.0；11-02 两域 5.9.3 + 5.9.4 / CLI 2.165.0；
 	// 11-16 CN 追到 5.11.3 / CLI 2.176.0（清单 win32-x64-user = 5.11.3.43806934-ecace0f7）；
-	// 11-21 国际线从 5.9.4 跳到 5.11.4 / CLI 2.176.0（清单 = 5.11.4.44121853-0026dff0，
-	// 安装包 SHA256 38841a16… 与清单 stable.hashes.exe 一致），国内线仍是 5.11.3。
-	// applicationName 两域不变（WorkBuddy / workbuddy-ai）；但 5.11 起 UA 首段也换成
-	// applicationName（见 defaultWorkBuddyUAFor），不再恒为 `WorkBuddy`。
+	// 11-21 国际线从 5.9.4 跳到 5.11.4 / CLI 2.176.0（清单 = 5.11.4.44121853-0026dff0）；
+	// 12-09 两域同时到 5.12.3 / CLI 2.181.0（CN 清单 = 5.12.3.45538627-ecf7b820，
+	// 国际 = 5.12.3.45607466-0c00400a；两个安装包 SHA256 与清单 stable.hashes.exe 逐位一致）。
+	// applicationName 两域不变（WorkBuddy / workbuddy-ai）；5.11 起**非 chat 的桌面 RPC**
+	// 首段换成 applicationName（见 desktopRPCUAFor），chat 首段仍恒为 `WorkBuddy`。
 	// config upstream.client_version / cli_version 非空时**同时覆盖两域**（兼容旧配置）。
-	defaultClientVersionCN     = "5.11.3"
-	defaultCliVersionCN        = "2.176.0"
-	defaultClientVersionGlobal = "5.11.4"
-	defaultCliVersionGlobal    = "2.176.0"
+	defaultClientVersionCN     = "5.12.3"
+	defaultCliVersionCN        = "2.181.0"
+	defaultClientVersionGlobal = "5.12.3"
+	defaultCliVersionGlobal    = "2.181.0"
 
 	// 旧名保留：默认账号形态即 CN，零回归兼容既有调用点/测试。
 	defaultClientVersion = defaultClientVersionCN
@@ -42,12 +44,15 @@ const (
 	domainGlobal = "www.workbuddy.ai"
 
 	// 官方内置 CLI 的 openai-node 运行时指纹（x-stainless-* 头族，真机抓包实测，
-	// 两域同值、逐请求恒定）：node v22.21.1 + openai SDK 6.25.0 + Windows x64。
+	// 两域同值、逐请求恒定）：node v22.21.1 + openai SDK 7.39.0 + Windows x64。
 	// 官方客户端不做任何随机化，故这里也取确定值。
+	// 5.12.3 起内嵌 openai SDK 从 6.25.0 升到 7.39.0（安装包 cli/dist chunk 内
+	// `X-Stainless-Package-Version: "7.39.0"` 实证）；Electron 仍为 37.10.3-43
+	// （与 5.11.4 逐字相同），故 Node 运行时版本不变，仍取 v22.21.1。
 	stainlessArch           = "x64"
 	stainlessLang           = "js"
 	stainlessOS             = "Windows"
-	stainlessPackageVersion = "6.25.0"
+	stainlessPackageVersion = "7.39.0"
 	stainlessRuntime        = "node"
 	stainlessRuntimeVersion = "v22.21.1"
 )
@@ -97,7 +102,7 @@ func (c *Client) clientVersion() string {
 }
 
 // clientVersionFor 按账号 realm 取桌面端版本：显式 ClientVersion 优先（同时作用于两域），
-// 否则 CN 5.11.3 / global 5.11.4（官方两个分发包各自一轨，实测值）。
+// 否则 CN 5.12.3 / global 5.12.3（官方两个分发包各自一轨，实测值；本轮同版本）。
 func (c *Client) clientVersionFor(a *auth.Auth) string {
 	if c != nil && c.ClientVersion != "" {
 		return c.ClientVersion
@@ -114,8 +119,8 @@ func (c *Client) cliVersion() string {
 }
 
 // cliVersionFor 按账号 realm 取内嵌 CLI 版本：显式 CliVersion 优先，
-// 否则 CN 2.176.0 / global 2.176.0（取自各自安装包 package.json / customPackage；
-// 5.11.4 起两域内嵌 CLI 已同版本）。
+// 否则 CN 2.181.0 / global 2.181.0（取自各自安装包 package.json；
+// 5.11.4 起两域内嵌 CLI 已同版本，5.12.3 同为 2.181.0）。
 func (c *Client) cliVersionFor(a *auth.Auth) string {
 	if c != nil && c.CliVersion != "" {
 		return c.CliVersion
@@ -131,8 +136,8 @@ func (c *Client) cliVersionFor(a *auth.Auth) string {
 // 平台段（第二段）品牌按 realm 切换，取 product.json 的 applicationName
 // （CN=`WorkBuddy`、global=`workbuddy-ai`），**不是** productName
 // （`WorkBuddy AI` 只是 productName，实测不出现在 UA 里）。
-// 首段在 chat 路径上**恒为** `WorkBuddy`——intl 5.11.4 实测 chat 仍是
-// `WorkBuddy/5.11.4 workbuddy-ai/5.11.4 CLI/2.176.0`；只有非 chat 的桌面 RPC
+// 首段在 chat 路径上**恒为** `WorkBuddy`——5.12.3 桌面壳的 buildVlmGatewayHeaders 仍是
+// `[WorkBuddy/${ver}, WorkBuddy/${ver}, CLI/${cli}]`；只有非 chat 的桌面 RPC
 // （/v2/report、/portal/*）才把首段也换成 applicationName，见 desktopRPCUAFor。
 // 官方无任何 UA 随机化，故默认确定性。
 func (c *Client) defaultWorkBuddyUAFor(a *auth.Auth) string {
@@ -140,6 +145,7 @@ func (c *Client) defaultWorkBuddyUAFor(a *auth.Auth) string {
 	//   intl 5.9.4（2026-11-02/11-16）`WorkBuddy/5.9.4 workbuddy-ai/5.9.4 CLI/2.165.0`
 	//   intl 5.11.4（2026-11-21）chat `WorkBuddy/5.11.4 workbuddy-ai/5.11.4 CLI/2.176.0`
 	//   CN   5.11.3（2026-11-16）    `WorkBuddy/5.11.3 WorkBuddy/5.11.3 CLI/2.176.0`
+	//   两域 5.12.3（2026-12-09）     `WorkBuddy/5.12.3 <appName>/5.12.3 CLI/2.181.0`
 	platform := "WorkBuddy"
 	if a != nil && a.IsGlobal() {
 		platform = "workbuddy-ai"
@@ -225,9 +231,9 @@ func (c *Client) injectDeviceToken(req *http.Request, a *auth.Auth) {
 }
 
 // injectStainless 注入官方 openai-node SDK 的运行时指纹头（x-stainless-* 七头）。
-// 真机抓包（2026-10-28，两域 chat 请求逐请求恒定）：
+// 真机抓包（2026-10-28，两域 chat 请求逐请求恒定；5.12.3 安装包复核 SDK 版本号）：
 //
-//	x-stainless-arch: x64 / lang: js / os: Windows / package-version: 6.25.0
+//	x-stainless-arch: x64 / lang: js / os: Windows / package-version: 7.39.0
 //	x-stainless-retry-count: 0 / runtime: node / runtime-version: v22.21.1
 //
 // 这是「请求来自官方内置 CLI 的 Node 运行时」的正面证据；缺这一族头等于自报
