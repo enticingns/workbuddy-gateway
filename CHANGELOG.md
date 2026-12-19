@@ -5,6 +5,46 @@
 
 ---
 
+## 2026-12-19：v1.17.0-panel · CN 客户端同步到 5.13.2 / CLI 2.185.0
+
+本轮只有**国内线**更新；国际线清单仍是 5.12.3，不动。
+
+| | CN | 国际 |
+|---|---|---|
+| 桌面端 | 5.12.3 → **5.13.2**（`5.13.2.46730741-396a5079`） | 5.12.3（`5.12.3.45607466-0c00400a`，无更新） |
+| 内嵌 CLI | 2.181.0 → **2.185.0** | 2.181.0 |
+| commit | `396a5079cb16c7d9d49ab5d5883f41eebff8c92c` | `0c00400aa0ad242b3dee2db21d6260361b230804` |
+| date（UTC） | `2026-12-16T13:08:03.995Z` | `2026-12-04T05:19:57.057Z` |
+| 上报 `releaseDate` | `1797426483995` | `1796361597057` |
+
+核对方式（不依赖抓包）：
+
+- CN 清单 `win32-x64-user.stable = 5.13.2.46730741-396a5079`；安装包 SHA256
+  `b0d42262…` 与清单 `stable.hashes.exe` 逐位一致；
+- 安装包内 `resources/app.asar.unpacked/cli/product.json` 取 `genieVersion` / `commit` / `date`，
+  同级 `cli/package.json` 取 `version`（CLI `2.185.0`）；
+- `releaseDate` = `date`（UTC）的毫秒 epoch，沿用既有口径。
+
+### 头族核对：无协议层变化
+
+- 桌面壳 `buildVlmGatewayHeaders` 与 5.12.3 一致：
+  `User-Agent: [WorkBuddy/<ver>, WorkBuddy/<ver>, CLI/<cli>]`，`X-IDE-*` / `X-Private-Data` /
+  `X-Agent-Intent` / `X-Agent-Purpose` / `X-Conversation-*` / `acp-connection-id` 全部保留；
+- 内嵌 CLI 的 `X-Stainless-Package-Version` 仍为 `7.39.0`；
+- Electron `37.10.3-43` → `37.10.3-47`，实测其 Node 仍是 **`v22.21.1`**，
+  `X-Stainless-Runtime-Version` 不变。
+
+### 代码变更
+
+- `internal/upstream/headers.go`：CN 默认改为 `5.13.2` / CLI `2.185.0`；国际保持 `5.12.3` / `2.181.0`。
+- `internal/upstream/desktop.go`：CN `commit` / `releaseDate` 换成 5.13.2 值；国际不变。
+- 测试期望同步（`headers_test` / `useragent_test` / `desktop_test` / `shortua_test`）。
+- README 版本表与说明更新；`appVersion` → `1.17.0-panel`。
+
+> 说明：本轮未做真机抓包，结论来自官方清单 + 安装包解包比对。
+
+---
+
 ## 2026-12-09：v1.16.0-panel · 两域客户端同步到 5.12.3 / CLI 2.181.0
 
 两域本轮**同版本**：桌面端 `5.11.3`(CN) / `5.11.4`(intl) → 两域均为 **`5.12.3`**，

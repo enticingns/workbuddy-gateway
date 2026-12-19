@@ -84,8 +84,8 @@ exe 为单文件自包含（面板前端已 embed），拷到任意 Windows 机�
 | `listen` | `:7863` | 监听地址 |
 | `api_key` | 空 | 网关鉴权密钥；**空 = 不鉴权直接放行**，公网必须设置 |
 | `auth_dir` / `state_file` | `./auths` / `./data/state.json` | 凭证目录 / 池状态 |
-| `upstream.client_version` | `5.12.3` / `5.12.3` | 出站身份版本（跟随官方桌面端；缺省按域分档：CN / 国际） |
-| `upstream.cli_version` | `2.181.0` / `2.181.0` | 出站身份版本（跟随官方内嵌 CLI；缺省按域分档） |
+| `upstream.client_version` | `5.13.2` / `5.12.3` | 出站身份版本（跟随官方桌面端；缺省按域分档：CN / 国际） |
+| `upstream.cli_version` | `2.185.0` / `2.181.0` | 出站身份版本（跟随官方内嵌 CLI；缺省按域分档） |
 | `upstream.gzip_request_body` | `true` | chat 请求体 gzip（官方恒压；`false` 还原明文 body，排障用） |
 | `upstream.timeout_seconds` | `120` | 短 RPC（刷新 / 签到 / 余额 / 模型列表）上限 |
 | `upstream.header_timeout_seconds` | 回落上一项 | 聊天首字节前上限 |
@@ -269,17 +269,17 @@ curl -s https://download.codebuddy.cn/workbuddy/saas/version.json   # 国内线
 curl -s https://download.codebuddy.ai/workbuddy/saas/version.json   # 国际线
 ```
 
-关键字段是 `win32-x64-user` 那一段（形如 `5.12.3.45538627-ecf7b820` = 版本.构建号-commit 前 8 位）。
+关键字段是 `win32-x64-user` 那一段（形如 `5.13.2.46730741-396a5079` = 版本.构建号-commit 前 8 位）。
 桌面端版本权威值是安装包内 `resources/app.asar.unpacked/cli/product.json` 的 `genieVersion` / `commit` / `date`，
 内嵌 CLI 版本是同级 `cli/package.json` 的 `version`。
 
 改 `config.json`（**这两个值同时覆盖 CN 与国际两个域**，只有确实要做统一覆盖时才写）：
 
 ```json
-{ "upstream": { "client_version": "5.12.3", "cli_version": "2.181.0" } }
+{ "upstream": { "client_version": "5.13.2", "cli_version": "2.185.0" } }
 ```
 
-留空则按域取内置默认（当前两域都是桌面 `5.12.3` / CLI `2.181.0`）。重启容器生效。
+留空则按域取内置默认（当前 CN 桌面 `5.13.2` / CLI `2.185.0`，国际 `5.12.3` / CLI `2.181.0`）。重启容器生效。
 注意：`/v2/report` 事件体里的 `commit` / `releaseDate` 是代码内常量，改配置不会跟着变——
 要让上报指纹与 UA 完全同源，仍需用新版本源码构建镜像。
 这两个值当前**不被上游校验**（实测改值、空 UA 都能通过），同步只是为了降低
@@ -292,13 +292,14 @@ curl -s https://download.codebuddy.ai/workbuddy/saas/version.json   # 国际线
 > **别盲跟 npm 上的最新 CLI**：网关的 UA 身份是「桌面端 + 其内嵌 CLI」的组合，CLI 包单独发版并不代表
 > 桌面端身份变了，把 `cli_version` 跟到最新反而拼出官方不存在的组合。要跟的是**桌面端版本**。
 >
-> **两域版本不一定同轨**：2026-12-09 核对时两域同为 `5.12.3` / CLI `2.181.0`；2026-11-21 时则是
+> **两域版本不一定同轨**：2026-12-19 核对时 CN `5.13.2` / CLI `2.185.0`、国际 `5.12.3` / CLI `2.181.0`；
+> 2026-12-09 时两域同为 `5.12.3` / CLI `2.181.0`；2026-11-21 时则是
 > 国内 5.11.3、国际 5.11.4。同一时刻官方清单发什么就跟什么，不要假设两边一定一致。别拿国内安装包去
 > "升级"国际版：两者 `applicationName`（`WorkBuddy` vs `workbuddy-ai`）与数据目录
 > （`.workbuddy` vs `.workbuddy-ai`）都不同，混装会让两个身份共用一份用户材料。
 >
 > **UA 首段规则**：chat 路径首段恒 `WorkBuddy`；非 chat 桌面 RPC（`/v2/report`、`/portal/*`）从 5.11
-> 起首段取 `applicationName`。5.12.3 安装包内 `buildVlmGatewayHeaders` 仍是
+> 起首段取 `applicationName`。5.13.2 安装包内 `buildVlmGatewayHeaders` 仍是
 > `[WorkBuddy/<ver>, WorkBuddy/<ver>, CLI/<cli>]`，与网关实现一致。
 
 用 GHCR 镜像时，镜像内的代码默认值由 CI 构建时的源码决定；配置项优先级高于代码默认值。

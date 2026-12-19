@@ -3,7 +3,8 @@
 // CN 5.9.3 / intl 5.8.4 双域全量请求）为基准；2026-11-02 按客户端 5.9.4 跟进版本号；
 // 2026-11-16 按 CN 5.11.3 / intl 5.9.4 真机抓包复核（新增 X-Client-* 三头）；
 // 2026-11-21 按 intl 5.11.4 真机抓包复核（UA 首段改为 applicationName）；
-// 2026-12-09 跟进两域 5.12.3 / CLI 2.181.0（安装包解包核对，头族无变化）。
+// 2026-12-09 跟进两域 5.12.3 / CLI 2.181.0（安装包解包核对，头族无变化）；
+// 2026-12-19 跟进 CN 5.13.2 / CLI 2.185.0（国际线仍 5.12.3，头族与 SDK 7.39.0 均无变化）。
 package upstream
 
 import (
@@ -18,20 +19,22 @@ import (
 )
 
 const (
-	// 官方分发包实测版本（2026-12-09：安装包解包 + 官方 saas/version.json 清单）
-	// ——两域各自一轨，同一时刻可以不同版本；本轮两域同为 5.12.3：
-	//   CN     桌面 5.12.3（commit ecf7b82）/ 内嵌 CLI 2.181.0
+	// 官方分发包实测版本（2026-12-19：安装包解包 + 官方 saas/version.json 清单）
+	// ——两域各自一轨，同一时刻可以不同版本：
+	//   CN     桌面 5.13.2（commit 396a507）/ 内嵌 CLI 2.185.0
 	//   global 桌面 5.12.3（commit 0c00400）/ 内嵌 CLI 2.181.0
 	// 变更史：2026-10-28 global 5.8.4 / CLI 2.161.0；11-02 两域 5.9.3 + 5.9.4 / CLI 2.165.0；
 	// 11-16 CN 追到 5.11.3 / CLI 2.176.0（清单 win32-x64-user = 5.11.3.43806934-ecace0f7）；
 	// 11-21 国际线从 5.9.4 跳到 5.11.4 / CLI 2.176.0（清单 = 5.11.4.44121853-0026dff0）；
 	// 12-09 两域同时到 5.12.3 / CLI 2.181.0（CN 清单 = 5.12.3.45538627-ecf7b820，
-	// 国际 = 5.12.3.45607466-0c00400a；两个安装包 SHA256 与清单 stable.hashes.exe 逐位一致）。
+	// 国际 = 5.12.3.45607466-0c00400a）；
+	// 12-19 CN 到 5.13.2 / CLI 2.185.0（清单 = 5.13.2.46730741-396a5079，安装包 SHA256
+	// b0d42262… 与清单 stable.hashes.exe 逐位一致），国际线仍是 5.12.3。
 	// applicationName 两域不变（WorkBuddy / workbuddy-ai）；5.11 起**非 chat 的桌面 RPC**
 	// 首段换成 applicationName（见 desktopRPCUAFor），chat 首段仍恒为 `WorkBuddy`。
 	// config upstream.client_version / cli_version 非空时**同时覆盖两域**（兼容旧配置）。
-	defaultClientVersionCN     = "5.12.3"
-	defaultCliVersionCN        = "2.181.0"
+	defaultClientVersionCN     = "5.13.2"
+	defaultCliVersionCN        = "2.185.0"
 	defaultClientVersionGlobal = "5.12.3"
 	defaultCliVersionGlobal    = "2.181.0"
 
@@ -47,8 +50,8 @@ const (
 	// 两域同值、逐请求恒定）：node v22.21.1 + openai SDK 7.39.0 + Windows x64。
 	// 官方客户端不做任何随机化，故这里也取确定值。
 	// 5.12.3 起内嵌 openai SDK 从 6.25.0 升到 7.39.0（安装包 cli/dist chunk 内
-	// `X-Stainless-Package-Version: "7.39.0"` 实证）；Electron 仍为 37.10.3-43
-	// （与 5.11.4 逐字相同），故 Node 运行时版本不变，仍取 v22.21.1。
+	// `X-Stainless-Package-Version: "7.39.0"` 实证；5.13.2 复核仍为 7.39.0）；
+	// Electron 5.13.2 为 37.10.3-47（5.12.3 为 37.10.3-43），实测 Node 仍是 v22.21.1。
 	stainlessArch           = "x64"
 	stainlessLang           = "js"
 	stainlessOS             = "Windows"
@@ -102,7 +105,7 @@ func (c *Client) clientVersion() string {
 }
 
 // clientVersionFor 按账号 realm 取桌面端版本：显式 ClientVersion 优先（同时作用于两域），
-// 否则 CN 5.12.3 / global 5.12.3（官方两个分发包各自一轨，实测值；本轮同版本）。
+// 否则 CN 5.13.2 / global 5.12.3（官方两个分发包各自一轨，实测值）。
 func (c *Client) clientVersionFor(a *auth.Auth) string {
 	if c != nil && c.ClientVersion != "" {
 		return c.ClientVersion
@@ -119,8 +122,8 @@ func (c *Client) cliVersion() string {
 }
 
 // cliVersionFor 按账号 realm 取内嵌 CLI 版本：显式 CliVersion 优先，
-// 否则 CN 2.181.0 / global 2.181.0（取自各自安装包 package.json；
-// 5.11.4 起两域内嵌 CLI 已同版本，5.12.3 同为 2.181.0）。
+// 否则 CN 2.185.0 / global 2.181.0（取自各自安装包 package.json；5.12.3 起两域
+// 内嵌 CLI 同版本，12-19 起 CN 升到 2.185.0、国际仍是 2.181.0）。
 func (c *Client) cliVersionFor(a *auth.Auth) string {
 	if c != nil && c.CliVersion != "" {
 		return c.CliVersion
@@ -136,7 +139,7 @@ func (c *Client) cliVersionFor(a *auth.Auth) string {
 // 平台段（第二段）品牌按 realm 切换，取 product.json 的 applicationName
 // （CN=`WorkBuddy`、global=`workbuddy-ai`），**不是** productName
 // （`WorkBuddy AI` 只是 productName，实测不出现在 UA 里）。
-// 首段在 chat 路径上**恒为** `WorkBuddy`——5.12.3 桌面壳的 buildVlmGatewayHeaders 仍是
+// 首段在 chat 路径上**恒为** `WorkBuddy`——5.13.2 桌面壳的 buildVlmGatewayHeaders 仍是
 // `[WorkBuddy/${ver}, WorkBuddy/${ver}, CLI/${cli}]`；只有非 chat 的桌面 RPC
 // （/v2/report、/portal/*）才把首段也换成 applicationName，见 desktopRPCUAFor。
 // 官方无任何 UA 随机化，故默认确定性。
@@ -146,6 +149,7 @@ func (c *Client) defaultWorkBuddyUAFor(a *auth.Auth) string {
 	//   intl 5.11.4（2026-11-21）chat `WorkBuddy/5.11.4 workbuddy-ai/5.11.4 CLI/2.176.0`
 	//   CN   5.11.3（2026-11-16）    `WorkBuddy/5.11.3 WorkBuddy/5.11.3 CLI/2.176.0`
 	//   两域 5.12.3（2026-12-09）     `WorkBuddy/5.12.3 <appName>/5.12.3 CLI/2.181.0`
+	//   CN   5.13.2（2026-12-19）     `WorkBuddy/5.13.2 WorkBuddy/5.13.2 CLI/2.185.0`
 	platform := "WorkBuddy"
 	if a != nil && a.IsGlobal() {
 		platform = "workbuddy-ai"
