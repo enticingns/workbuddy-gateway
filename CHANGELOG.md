@@ -39,6 +39,8 @@
 - `internal/upstream/headers.go`：CN 默认改为 `5.13.2` / CLI `2.185.0`；国际保持 `5.12.3` / `2.181.0`。
 - `internal/upstream/desktop.go`：CN `commit` / `releaseDate` 换成 5.13.2 值；国际不变。
 - 测试期望同步（`headers_test` / `useragent_test` / `desktop_test` / `shortua_test`）。
+- 顺带修复 `TestModelsEndpoint` 依赖真实上游（假 token 被上游 401 后必挂）的问题：
+  改用 fake 上游固定模型目录，测试不再依赖外网。
 - README 版本表与说明更新；`appVersion` → `1.17.0-panel`。
 
 > 说明：本轮未做真机抓包，结论来自官方清单 + 安装包解包比对。
