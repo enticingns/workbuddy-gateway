@@ -1077,6 +1077,7 @@ func (c *Client) refreshAndSave(a *auth.Auth) error {
 		return fmt.Errorf("refresh: nil auth")
 	}
 	if err := c.RefreshToken(a); err != nil {
+		log.Printf("WARN: [upstream] refresh acct=%s failed: %v", logfmt.Label(a.UID, a.Nickname), err)
 		return err
 	}
 	if a.FilePath != "" {

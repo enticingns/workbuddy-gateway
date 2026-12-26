@@ -288,8 +288,8 @@ func (p *Panel) loginPoll(w http.ResponseWriter, r *http.Request) {
 	// 成长任务全部无法点亮（签到/列表/额度/领养照常）。当场给出修复路径，
 	// 避免用户事后对着「已上报但进度 0/x」排查（见 auth.IsEnterpriseSession）。
 	if a.IsEnterpriseSession() && !a.IsEnterprise() {
-		warning = "检测到企业切换会话（token_source=enterprise_switch）：成长任务会被上游忽略，且会话可能随时失效导致 401；建议在浏览器退出企业切换后以个人身份重新登录"
-		log.Printf("panel: WARN uid=%s 的凭证为企业切换会话（token_source=enterprise_switch）：成长任务行为事件会被上游静默丢弃；建议移除该账号，在浏览器退出企业切换（个人身份）后重新登录", acct.UID)
+		warning = "检测到企业切换会话（token_source=enterprise_switch）：成长任务会被上游忽略，且会话随时可能被上游吊销导致 401。请移除该账号，在浏览器退出 codebuddy.cn 登录（或改用无痕/隐私窗口）后重新打开授权链接，以个人身份登录"
+		log.Printf("panel: WARN uid=%s 的凭证为企业切换会话（token_source=enterprise_switch）：成长任务行为事件会被上游静默丢弃，且会话可能被上游吊销；建议移除该账号，在浏览器退出 codebuddy.cn 登录（或用无痕窗口）后以个人身份重新登录", acct.UID)
 	}
 	writeJSON(w, http.StatusOK, map[string]any{
 		"done":            true,

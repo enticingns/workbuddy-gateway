@@ -1431,6 +1431,14 @@ func isUpstreamTimeout(err error, clientGone bool) bool {
 	return !clientGone && errors.Is(err, context.Canceled)
 }
 
+// nicknameOf 取账号昵称（仅用于日志标签；账号不存在时返回空串）。
+func (h *Handler) nicknameOf(uid string) string {
+	if a := h.cfg.Pool.AuthByUID(uid); a != nil {
+		return a.Nickname
+	}
+	return ""
+}
+
 // applyErrorPolicy 按错误分类对账号施加冷却/禁用/熔断策略（最终版状态机）。
 // kind 是唯一权威分类（来自 upstream.Classify / ChatStreamContext 的 *Error 信封），
 // 此处不再按原始 status 二次判断。仅在 chatCompletions 轮转循环内调用：内容拦截
@@ -1515,8 +1523,10 @@ func (h *Handler) applyErrorPolicy(uid string, kind upstream.ErrKind, body, mode
 		h.cfg.Pool.CooldownSoftRate(uid, jitterDur(wafCooldownBase), time.Time{}, "waf 403 block")
 	case upstream.ErrSessionDead:
 		h.cfg.Pool.Disable(uid, "12153 session dead")
+		log.Printf("session dead %s: 已禁用（%v）", logfmt.Label(uid, h.nicknameOf(uid)), uerr)
 	case upstream.ErrUnauthorized:
 		h.cfg.Pool.Disable(uid, "upstream 401 unauthorized")
+		log.Printf("upstream 401 %s: 已禁用（%v）", logfmt.Label(uid, h.nicknameOf(uid)), uerr)
 	case upstream.ErrNotFound:
 		// 404 短冷却（软冷却），防雪崩。固定 notFoundCooldown，不随 soft_rate 退避：
 		// 偶发路径缺失不是限流信号，不该按限流惩罚升级。

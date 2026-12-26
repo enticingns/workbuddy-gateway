@@ -100,6 +100,9 @@ type Status struct {
 	// 企业版无个人成长体系（签到/成长任务/连登/旅行/夜猫子 上游均拒），
 	// 面板据此隐藏对应按钮；选号、保活、额度展示不受影响。
 	Enterprise      bool       `json:"enterprise,omitempty"`
+	// EnterpriseSession 企业切换会话（token_source=enterprise_switch，非企业版账号）：
+	// 成长任务会被上游静默丢弃，且会话随时可能被上游吊销导致 401。面板据此打标提醒。
+	EnterpriseSession bool       `json:"enterprise_session,omitempty"`
 	Disabled        bool       `json:"disabled"`
 	DisabledReason  string     `json:"disabled_reason,omitempty"` // 仅 disabled 账号：禁用原因（运维可见）
 	// Paused 暂停选号：退出选号候选（与 disabled 一样不参与选号），但**照常参与**

@@ -49,6 +49,9 @@
 - **刷新成功但重试仍 401** → `ErrUnauthorized` → handler 禁用（reason `upstream 401 unauthorized`）。
 - **登录提示**：面板登录响应新增 `warning` 字段，企业切换会话在「已添加」提示中显式告警；
   `login.sh` 同步打印告警。
+- **企业切换会话提示增强**：登录弹窗检测到 `warning` 时不再 1.6s 自动关闭，改为常驻警示框
+  （需手动关闭）；账号列表对企业切换会话账号打「企业切换」标记（`enterprise_session`）；
+  handler 禁用 session dead / 401 账号与 refresh 失败时输出日志，便于面板日志直接定位。
 - **测试**：新增 `auth_refresh_test.go`（401 刷新重试/终态失败/chat/search）、handler 401 三态
   测试、keepalive 终态立即禁用测试；更新 401 分类与 travel 401 期望。
 
