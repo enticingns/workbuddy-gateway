@@ -334,6 +334,35 @@ func TestRunKeepaliveSessionDeadDisables(t *testing.T) {
 	}
 }
 
+// TestRunKeepaliveTerminalRevokedDisablesImmediately refresh token 明确被吊销
+// （invalid_grant / revoked）是终态，首次 keepalive 即禁用，不等连续 3 次阈值。
+func TestRunKeepaliveTerminalRevokedDisablesImmediately(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(401)
+		w.Write([]byte(`{"code":12153,"msg":"12153:refresh token failed:idsvc token: invalid_grant: refresh token revoked (http 401)"}`))
+	}))
+	defer srv.Close()
+
+	p := pool.New("")
+	a := &auth.Auth{UID: "u1", AccessToken: "old", RefreshToken: "rt", ExpiresAt: 1}
+	p.Add(a)
+
+	up := &upstream.Client{
+		HTTP:          srv.Client(),
+		ChatBaseCN:    srv.URL,
+		BillingBaseCN: srv.URL,
+	}
+	s := New(Config{Pool: p, Upstream: up})
+	s.RunKeepaliveNow()
+	st, _ := p.Status("u1")
+	if !st.Disabled {
+		t.Fatalf("invalid_grant/revoked 应首次即禁用: %+v", st)
+	}
+	if st.DisabledReason != "12153 session dead" {
+		t.Errorf("disabled_reason=%q want 12153 session dead", st.DisabledReason)
+	}
+}
+
 // TestRunKeepaliveSessionDeadResetBySuccess 两次 12153 后刷新成功 → 计数清零，
 // 再来的 12153 从第 1 次重新计（不会因历史失败被继续追杀）。
 func TestRunKeepaliveSessionDeadResetBySuccess(t *testing.T) {

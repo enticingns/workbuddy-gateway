@@ -88,6 +88,10 @@ func main() {
 				r.status = "ALREADY"
 				r.detail = short(err.Error())
 				alreadyN++
+			} else if ue, ok := err.(*upstream.Error); ok && ue.Kind == upstream.ErrSessionDead {
+				r.status = "AUTH_INVALID"
+				r.detail = short(err.Error())
+				failN++
 			} else {
 				r.status = "FAIL"
 				r.detail = short(err.Error())

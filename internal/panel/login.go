@@ -245,6 +245,7 @@ func (p *Panel) loginPoll(w http.ResponseWriter, r *http.Request) {
 	// realm 分支：CN 走 DailyCheckin；global 无 CN 签到体系，改为注册激活 + trial 领取
 	// （D4 门控同 scheduler：CN 任务端点对 global 不发起任何调用）。
 	checkinMsg := ""
+	warning := ""
 	remain := int64(-1)
 	total := int64(0)
 	if sess.realm == "global" {
@@ -269,11 +270,14 @@ func (p *Panel) loginPoll(w http.ResponseWriter, r *http.Request) {
 		// 下方 UserResource 余额查询照常（企业额度走 get-enterprise-user-usage 口径）。
 		if err := p.cfg.Upstream.DailyCheckin(a); err != nil {
 			checkinMsg = err.Error()
+			p.disableIfSessionDead(acct.UID, err)
 		}
 	}
 	if rm, tt, err := p.cfg.Upstream.UserResource(a); err == nil {
 		remain, total = rm, tt
 		p.cfg.Pool.ReenableIfCredits(acct.UID, rm, tt)
+	} else {
+		p.disableIfSessionDead(acct.UID, err)
 	}
 
 	p.loginMu.Lock()
@@ -284,6 +288,7 @@ func (p *Panel) loginPoll(w http.ResponseWriter, r *http.Request) {
 	// 成长任务全部无法点亮（签到/列表/额度/领养照常）。当场给出修复路径，
 	// 避免用户事后对着「已上报但进度 0/x」排查（见 auth.IsEnterpriseSession）。
 	if a.IsEnterpriseSession() && !a.IsEnterprise() {
+		warning = "检测到企业切换会话（token_source=enterprise_switch）：成长任务会被上游忽略，且会话可能随时失效导致 401；建议在浏览器退出企业切换后以个人身份重新登录"
 		log.Printf("panel: WARN uid=%s 的凭证为企业切换会话（token_source=enterprise_switch）：成长任务行为事件会被上游静默丢弃；建议移除该账号，在浏览器退出企业切换（个人身份）后重新登录", acct.UID)
 	}
 	writeJSON(w, http.StatusOK, map[string]any{
@@ -294,6 +299,7 @@ func (p *Panel) loginPoll(w http.ResponseWriter, r *http.Request) {
 		"credits":         remain,
 		"credits_total":   total,
 		"checkin_message": checkinMsg,
+		"warning":         warning,
 	})
 }
 

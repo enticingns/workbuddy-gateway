@@ -492,6 +492,9 @@ func (s *Scheduler) RunCheckinNow() {
 					log.Printf("checkin %s: 今天已签到（幂等）", logfmt.Label(st.UID, st.Nickname))
 				} else {
 					log.Printf("checkin %s: %v", logfmt.Label(st.UID, st.Nickname), err)
+					if s.disableIfSessionDead(a, err) {
+						continue
+					}
 				}
 				// 其余业务错误也继续走余额查询
 			} else {
@@ -506,6 +509,7 @@ func (s *Scheduler) RunCheckinNow() {
 		remain, total, expiring, earliestAt, earliestRemaining, buckets, err := s.cfg.Upstream.UserResourceSnapshot(a, expiringSoon)
 		if err != nil {
 			log.Printf("user-resource %s: %v", logfmt.Label(st.UID, st.Nickname), err)
+			s.disableIfSessionDead(a, err)
 			continue
 		}
 		s.cfg.Pool.ReenableIfCredits(st.UID, remain, total)
@@ -569,6 +573,7 @@ func (s *Scheduler) runActivity(ctx context.Context) {
 		cid := fmt.Sprintf("wb2api-%d", time.Now().UnixMilli())
 		if err := s.cfg.Upstream.ReportChatActivity(a, cid, ""); err != nil {
 			log.Printf("activity %s: %v", logfmt.Label(a.UID, a.Nickname), err)
+			s.disableIfSessionDead(a, err)
 			continue
 		}
 		s.checkActivityStreak(a) // 上报成功 → 回读 streak 自检
@@ -586,6 +591,7 @@ func (s *Scheduler) checkActivityStreak(a *auth.Auth) bool {
 	days, err := s.cfg.Upstream.GrowthStreak(a)
 	if err != nil {
 		log.Printf("activity %s: streak check failed (report OK): %v", logfmt.Label(a.UID, a.Nickname), err)
+		s.disableIfSessionDead(a, err)
 		return true
 	}
 	if days == 0 {
@@ -594,6 +600,28 @@ func (s *Scheduler) checkActivityStreak(a *auth.Auth) bool {
 	}
 	log.Printf("activity %s: streak days=%d", logfmt.Label(a.UID, a.Nickname), days)
 	return false
+}
+
+// disableIfSessionDead 账号级终态（ErrSessionDead / 12153）立即禁用，避免死号
+// 留在池里被各任务与选号反复选中、持续返回 401。返回 true 表示账号已禁用。
+func (s *Scheduler) disableIfSessionDead(a *auth.Auth, err error) bool {
+	if a == nil || err == nil {
+		return false
+	}
+	var ue *upstream.Error
+	if !errors.As(err, &ue) || (ue.Kind != upstream.ErrSessionDead && ue.Kind != upstream.ErrUnauthorized) {
+		return false
+	}
+	if st, ok := s.cfg.Pool.Status(a.UID); ok && st.Disabled {
+		return true
+	}
+	reason := "12153 session dead"
+	if ue.Kind == upstream.ErrUnauthorized {
+		reason = "upstream 401 unauthorized"
+	}
+	s.cfg.Pool.Disable(a.UID, reason)
+	log.Printf("session dead %s: 已禁用（%v）", logfmt.Label(a.UID, a.Nickname), err)
+	return true
 }
 
 // RunKeepaliveNow 立即对所有账号刷新 token；session 死亡的自动禁用。
@@ -616,8 +644,15 @@ func (s *Scheduler) RunKeepaliveNow() {
 		if err := s.cfg.Upstream.RefreshToken(a); err != nil {
 			log.Printf("keepalive %s: %v", logfmt.Label(st.UID, st.Nickname), err)
 			var ue *upstream.Error
-			if errors.As(err, &ue) && ue.Kind == upstream.ErrSessionDead && !st.Disabled {
-				if s.cfg.Pool.NoteSessionDead(st.UID) {
+			if errors.As(err, &ue) && (ue.Kind == upstream.ErrSessionDead || ue.Kind == upstream.ErrUnauthorized) && !st.Disabled {
+				if ue.Kind == upstream.ErrUnauthorized || upstream.IsTerminalSessionDead(err) {
+					reason := "12153 session dead"
+					if ue.Kind == upstream.ErrUnauthorized {
+						reason = "upstream 401 unauthorized"
+					}
+					s.cfg.Pool.Disable(st.UID, reason)
+					log.Printf("keepalive %s: refresh token 已吊销/401 未授权 — 立即禁用", logfmt.Label(st.UID, st.Nickname))
+				} else if s.cfg.Pool.NoteSessionDead(st.UID) {
 					log.Printf("keepalive %s: 连续 %d 次 12153 session dead — 禁用", logfmt.Label(st.UID, st.Nickname), pool.SessionDeadThreshold())
 				}
 			}
@@ -668,6 +703,7 @@ func (s *Scheduler) RunBalanceRefreshNow() {
 			remain, total, expiring, earliestAt, earliestRemaining, buckets, err := s.cfg.Upstream.UserResourceSnapshot(a, expiringSoon)
 			if err != nil {
 				log.Printf("balance %s: %v", logfmt.Label(uid, a.Nickname), err)
+				s.disableIfSessionDead(a, err)
 				return
 			}
 			s.cfg.Pool.ReenableIfCredits(uid, remain, total)

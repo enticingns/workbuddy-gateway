@@ -74,7 +74,13 @@ func TestClassify(t *testing.T) {
 		{401, `{"code":12153,"msg":"Offline user session not found, rate limit"}`, ErrSessionDead},
 		{401, `Offline user session not found`, ErrSessionDead},
 		{401, `{"code":12153,"msg":"Offline user session not found"}`, ErrSessionDead},
-		{401, `{"code":9999,"msg":"bad token"}`, ErrClient},
+		// refresh token 终态失效（invalid_grant / revoked）即使不带 12153 也归 session dead。
+		{401, `{"msg":"invalid_grant: refresh token revoked"}`, ErrSessionDead},
+		{401, `{"code":12153,"msg":"12153:refresh token failed:idsvc token: invalid_grant: refresh token revoked (http 401)"}`, ErrSessionDead},
+		// 401 未带 session dead 标记（APISIX 401 HTML / bad token）：归 ErrUnauthorized，
+		// 由 auth 请求封装先强制 refresh 一次再决定禁用或轮换。
+		{401, `<html><head><title>401 Authorization Required</title></head><body><center><h1>401 Authorization Required</h1></center><hr><center>openresty</center></body></html>`, ErrUnauthorized},
+		{401, `{"code":9999,"msg":"bad token"}`, ErrUnauthorized},
 		{500, `boom`, ErrServer},
 		{503, `unavailable`, ErrServer},
 		{200, ``, ErrNone},

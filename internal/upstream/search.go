@@ -18,6 +18,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -146,7 +147,25 @@ func (c *Client) Search(ctx context.Context, a *auth.Auth, query string, maxResu
 		return nil, err
 	}
 	c.SearchHeaders(req, a, "", meta)
-	return c.doSearch(req)
+	out, err := c.doSearch(req)
+	if err == nil {
+		return out, nil
+	}
+	// 401 自动刷新重试一次（与 chat/doJSONAuth 同口径）：access token 被吊销时
+	// 先强制 refresh，成功则用新 token 重发；刷新失败原样返回（12153 → ErrSessionDead）。
+	var ue *Error
+	if !errors.As(err, &ue) || ue.Status != http.StatusUnauthorized {
+		return nil, err
+	}
+	if rerr := c.refreshAndSave(a); rerr != nil {
+		return nil, rerr
+	}
+	req2, berr := replayRequest(req)
+	if berr != nil {
+		return nil, berr
+	}
+	req2.Header.Set("Authorization", "Bearer "+a.AccessTokenValue())
+	return c.doSearch(req2)
 }
 
 // doSearch 发搜索请求并解析扁平响应。

@@ -12,6 +12,7 @@ package panel
 
 import (
 	"encoding/json"
+	"errors"
 	"log"
 	"net/http"
 	"os"
@@ -430,6 +431,7 @@ func (p *Panel) models(w http.ResponseWriter, r *http.Request) {
 		if acct := p.cfg.Pool.AuthByUID(uids[0]); acct != nil {
 			infos, err := p.cfg.Upstream.FetchModels(acct)
 			if err != nil {
+				p.disableIfSessionDead(acct.UID, err)
 				fetchErrs = append(fetchErrs, "cn: "+err.Error())
 			} else {
 				for _, mi := range infos {
@@ -610,6 +612,28 @@ func (p *Panel) accountResume(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
 }
 
+// disableIfSessionDead 账号级终态（ErrSessionDead / 12153）立即禁用，避免死号
+// 留在池里被选号/任务反复选中、持续返回 401。返回 true 表示账号已禁用。
+func (p *Panel) disableIfSessionDead(uid string, err error) bool {
+	if err == nil {
+		return false
+	}
+	var ue *upstream.Error
+	if !errors.As(err, &ue) || (ue.Kind != upstream.ErrSessionDead && ue.Kind != upstream.ErrUnauthorized) {
+		return false
+	}
+	if st, ok := p.cfg.Pool.Status(uid); ok && st.Disabled {
+		return true
+	}
+	reason := "12153 session dead"
+	if ue.Kind == upstream.ErrUnauthorized {
+		reason = "upstream 401 unauthorized"
+	}
+	p.cfg.Pool.Disable(uid, reason)
+	log.Printf("panel: session dead uid=%s — 已禁用（%v）", uid, err)
+	return true
+}
+
 // accountCheckin 单号签到：DailyCheckin + 余额查询解冻（已签到等业务错误不阻塞余额刷新），
 // 与 scheduler.RunCheckinNow 的单号语义一致。
 func (p *Panel) accountCheckin(w http.ResponseWriter, r *http.Request) {
@@ -632,6 +656,10 @@ func (p *Panel) accountCheckin(w http.ResponseWriter, r *http.Request) {
 		if upstream.IsAlreadyCheckin(err) {
 			p.cfg.Pool.NoteCheckinDone(uid)
 			checkinDone = true
+		} else if p.disableIfSessionDead(uid, err) {
+			resp := map[string]any{"ok": true, "checkin_done": false, "checkin_message": checkinMsg}
+			writeJSON(w, http.StatusOK, resp)
+			return
 		}
 	} else {
 		p.cfg.Pool.NoteCheckinDone(uid)
@@ -647,6 +675,7 @@ func (p *Panel) accountCheckin(w http.ResponseWriter, r *http.Request) {
 	remain, total, expiring, earliestAt, earliestRemaining, buckets, err := p.cfg.Upstream.UserResourceSnapshot(a, p.expiringSoonWindow())
 	if err != nil {
 		resp["balance_error"] = err.Error()
+		p.disableIfSessionDead(uid, err)
 		writeJSON(w, http.StatusOK, resp)
 		return
 	}
@@ -675,6 +704,7 @@ func (p *Panel) accountBalance(w http.ResponseWriter, r *http.Request) {
 	}
 	remain, total, expiring, earliestAt, earliestRemaining, buckets, err := p.cfg.Upstream.UserResourceSnapshot(a, p.expiringSoonWindow())
 	if err != nil {
+		p.disableIfSessionDead(uid, err)
 		writeErr(w, http.StatusBadGateway, "user resource: "+err.Error())
 		return
 	}
@@ -855,6 +885,7 @@ func (p *Panel) refreshCreditsQuiet(uid string) {
 		p.cfg.Upstream.UserResourceDetailedWithExpiry(a, p.expiringSoonWindow())
 	if err != nil {
 		log.Printf("panel: compensation 后刷新余额失败 uid=%s: %v", uid, err)
+		p.disableIfSessionDead(uid, err)
 		return
 	}
 	p.cfg.Pool.SetCreditsDetailed(uid, remain, total, expiring, earliestAt, earliestRemaining)

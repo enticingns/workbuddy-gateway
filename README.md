@@ -118,6 +118,11 @@ exe 为单文件自包含（面板前端已 embed），拷到任意 Windows 机�
 **Web 面板（推荐，全平台）**：打开 `http://<host>:7863/panel/` → 右上「添加账号」→ 浏览器完成
 授权 → 凭证自动落盘 `auths/workbuddy-<uid>.json` → **热加载进池，无需重启**，顺带完成首次签到。
 
+> **登录时请确认浏览器已退出「企业切换」**：若浏览器处于企业空间上下文，签发的 token 会带
+> `token_source=enterprise_switch`，面板会在「已添加」提示中显式告警（成长任务被上游忽略，
+> 且会话可能随时被吊销导致 401）。遇到 401 时网关会自动强制 refresh 一次并重试；refresh 返回
+> `invalid_grant / refresh token revoked` 时立即禁用该号并轮换，重新以个人身份登录即可恢复。
+
 **命令行（Linux / macOS，需 bash + python3）**：
 
 ```bash

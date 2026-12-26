@@ -416,14 +416,16 @@ func mergeEffortDefaults(primary, secondary map[string]string) map[string]string
 // globalModelsOnce 单端点探测。2xx + 解析出非空名单 → (names, infos, nil)；否则 (nil, nil, err)。
 func (c *Client) globalModelsOnce(a *auth.Auth, path string) ([]string, []ModelInfo, error) {
 	url := c.chatBase(a) + path // 按 realm 切 base：global 账号 → global base
-	req, err := http.NewRequest(http.MethodGet, url, nil)
-	if err != nil {
-		return nil, nil, err
-	}
-	c.CommonHeaders(req, a) // 共享请求头（UA/Accept/X-Product/X-Domain），与 FetchModels 同款
-	// AccessToken 加锁快照（见 auth.AccessTokenValue：keepalive 刷新在 a.mu 内改写）。
-	req.Header.Set("Authorization", "Bearer "+a.AccessTokenValue())
-	resp, err := c.HTTP.Do(req)
+	resp, err := c.doAuthHTTP(a, func() (*http.Request, error) {
+		req, err := http.NewRequest(http.MethodGet, url, nil)
+		if err != nil {
+			return nil, err
+		}
+		c.CommonHeaders(req, a) // 共享请求头（UA/Accept/X-Product/X-Domain），与 FetchModels 同款
+		// AccessToken 加锁快照（见 auth.AccessTokenValue：keepalive 刷新在 a.mu 内改写）。
+		req.Header.Set("Authorization", "Bearer "+a.AccessTokenValue())
+		return req, nil
+	})
 	if err != nil {
 		return nil, nil, err
 	}

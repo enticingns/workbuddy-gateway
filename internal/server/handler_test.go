@@ -868,6 +868,110 @@ func TestChatSessionDeadDisables(t *testing.T) {
 	}
 }
 
+// TestChat401HTMLRefreshSuccessRetries 401 HTML（APISIX 401 页）先强制 refresh 一次，
+// 刷新成功则用新 token 重试同号并成功，账号不被禁用。
+func TestChat401HTMLRefreshSuccessRetries(t *testing.T) {
+	var chatCalls, refreshCalls int32
+	up := &upstream.Client{
+		HTTP: &http.Client{Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
+			if strings.HasSuffix(r.URL.Path, "/v2/plugin/auth/token/refresh") {
+				atomic.AddInt32(&refreshCalls, 1)
+				return &http.Response{StatusCode: 200, Header: http.Header{"Content-Type": []string{"application/json"}},
+					Body: io.NopCloser(strings.NewReader(`{"code":0,"data":{"accessToken":"at2","refreshToken":"rt2","expiresIn":3600}}`))}, nil
+			}
+			atomic.AddInt32(&chatCalls, 1)
+			if r.Header.Get("Authorization") == "Bearer at1" {
+				return &http.Response{StatusCode: 401, Header: http.Header{"Content-Type": []string{"text/html"}},
+					Body: io.NopCloser(strings.NewReader(`<html><head><title>401 Authorization Required</title></head></html>`))}, nil
+			}
+			return &http.Response{StatusCode: 200, Header: http.Header{"Content-Type": []string{"text/event-stream"}},
+				Body: io.NopCloser(strings.NewReader(sseOK))}, nil
+		})},
+		ChatBaseCN: "https://fake.example", BillingBaseCN: "https://fake.example",
+	}
+	p := testPoolWith(&auth.Auth{UID: "u1", AccessToken: "at1", RefreshToken: "rt1", ExpiresAt: 9999999999})
+	h := NewHandler(Config{Pool: p, Upstream: up})
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, httptest.NewRequest("POST", "/v1/chat/completions", strings.NewReader(`{"model":"glm-5.2","messages":[]}`)))
+	if rec.Code != 200 {
+		t.Fatalf("code=%d body=%s", rec.Code, rec.Body)
+	}
+	if got := atomic.LoadInt32(&chatCalls); got != 2 {
+		t.Errorf("chat calls=%d want 2 (401 + retry)", got)
+	}
+	if got := atomic.LoadInt32(&refreshCalls); got != 1 {
+		t.Errorf("refresh calls=%d want 1", got)
+	}
+	if st, _ := p.Status("u1"); st.Disabled {
+		t.Errorf("account should stay enabled after successful refresh: %+v", st)
+	}
+}
+
+// TestChat401HTMLRefreshRevokedDisables 401 HTML 后 refresh 返回 12153 invalid_grant
+// （refresh token revoked）→ 立即禁用该号，不再留在池里反复 401。
+func TestChat401HTMLRefreshRevokedDisables(t *testing.T) {
+	up := &upstream.Client{
+		HTTP: &http.Client{Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
+			if strings.HasSuffix(r.URL.Path, "/v2/plugin/auth/token/refresh") {
+				return &http.Response{StatusCode: 401, Header: http.Header{"Content-Type": []string{"application/json"}},
+					Body: io.NopCloser(strings.NewReader(`{"code":12153,"msg":"12153:refresh token failed:idsvc token: invalid_grant: refresh token revoked (http 401)"}`))}, nil
+			}
+			return &http.Response{StatusCode: 401, Header: http.Header{"Content-Type": []string{"text/html"}},
+				Body: io.NopCloser(strings.NewReader(`<html>401 Authorization Required</html>`))}, nil
+		})},
+		ChatBaseCN: "https://fake.example", BillingBaseCN: "https://fake.example",
+	}
+	p := testPoolWith(&auth.Auth{UID: "u1", AccessToken: "at1", RefreshToken: "rt1", ExpiresAt: 9999999999})
+	h := NewHandler(Config{Pool: p, Upstream: up})
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, httptest.NewRequest("POST", "/v1/chat/completions", strings.NewReader(`{"model":"glm-5.2","messages":[]}`)))
+	if rec.Code != 503 {
+		t.Fatalf("code=%d body=%s", rec.Code, rec.Body)
+	}
+	st, _ := p.Status("u1")
+	if !st.Disabled {
+		t.Fatalf("account should be disabled after refresh revoked: %+v", st)
+	}
+	if st.DisabledReason != "12153 session dead" {
+		t.Errorf("disabled reason=%q want 12153 session dead", st.DisabledReason)
+	}
+}
+
+// TestChat401HTMLRefreshStill401Disables refresh 成功但重试仍 401 → 按 ErrUnauthorized 禁用。
+func TestChat401HTMLRefreshStill401Disables(t *testing.T) {
+	var chatCalls, refreshCalls int32
+	up := &upstream.Client{
+		HTTP: &http.Client{Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
+			if strings.HasSuffix(r.URL.Path, "/v2/plugin/auth/token/refresh") {
+				atomic.AddInt32(&refreshCalls, 1)
+				return &http.Response{StatusCode: 200, Header: http.Header{"Content-Type": []string{"application/json"}},
+					Body: io.NopCloser(strings.NewReader(`{"code":0,"data":{"accessToken":"at2","refreshToken":"rt2","expiresIn":3600}}`))}, nil
+			}
+			atomic.AddInt32(&chatCalls, 1)
+			return &http.Response{StatusCode: 401, Header: http.Header{"Content-Type": []string{"text/html"}},
+				Body: io.NopCloser(strings.NewReader(`<html>401 Authorization Required</html>`))}, nil
+		})},
+		ChatBaseCN: "https://fake.example", BillingBaseCN: "https://fake.example",
+	}
+	p := testPoolWith(&auth.Auth{UID: "u1", AccessToken: "at1", RefreshToken: "rt1", ExpiresAt: 9999999999})
+	h := NewHandler(Config{Pool: p, Upstream: up})
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, httptest.NewRequest("POST", "/v1/chat/completions", strings.NewReader(`{"model":"glm-5.2","messages":[]}`)))
+	if rec.Code != 503 {
+		t.Fatalf("code=%d body=%s", rec.Code, rec.Body)
+	}
+	if got := atomic.LoadInt32(&chatCalls); got != 2 {
+		t.Errorf("chat calls=%d want 2 (401 + retry)", got)
+	}
+	if got := atomic.LoadInt32(&refreshCalls); got != 1 {
+		t.Errorf("refresh calls=%d want 1", got)
+	}
+	st, _ := p.Status("u1")
+	if !st.Disabled || st.DisabledReason != "upstream 401 unauthorized" {
+		t.Fatalf("account should be disabled with unauthorized reason: %+v", st)
+	}
+}
+
 func TestChatTransportErrorDoesNotPenalize(t *testing.T) {
 	p := testPoolWith(&auth.Auth{UID: "u1", AccessToken: "at1", ExpiresAt: 9999999999})
 	up := &upstream.Client{

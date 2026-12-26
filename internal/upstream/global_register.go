@@ -73,9 +73,10 @@ func (c *Client) globalRegisterReq(method, url, token string, body any) (*http.R
 	return req, nil
 }
 
-// globalRegisterJSON 发注册链路请求并解外层信封（code/msg）。
-func (c *Client) globalRegisterJSON(req *http.Request) (code int, msg string, raw json.RawMessage, err error) {
-	resp, err := c.HTTP.Do(req)
+// globalRegisterJSONAuth 发注册链路请求并解外层信封（code/msg）；401 时强制刷新
+// 一次 token 并用 build 重建请求重试（与 doJSONAuth / doAuthHTTP 同口径）。
+func (c *Client) globalRegisterJSONAuth(a *auth.Auth, build func() (*http.Request, error)) (code int, msg string, raw json.RawMessage, err error) {
+	resp, err := c.doAuthHTTP(a, build)
 	if err != nil {
 		return 0, "", nil, err
 	}
@@ -98,11 +99,9 @@ func (c *Client) GlobalFetchCountries(a *auth.Auth, intlOnly bool) ([]GlobalCoun
 	if a == nil || a.Realm() != "global" {
 		return nil, fmt.Errorf("fetch countries: only global accounts")
 	}
-	req, err := c.globalRegisterReq(http.MethodPost, c.globalRegisterBase()+"/billing/area/get-country-code", a.AccessTokenValue(), map[string]any{"filterForbidden": 1})
-	if err != nil {
-		return nil, err
-	}
-	code, msg, raw, err := c.globalRegisterJSON(req)
+	code, msg, raw, err := c.globalRegisterJSONAuth(a, func() (*http.Request, error) {
+		return c.globalRegisterReq(http.MethodPost, c.globalRegisterBase()+"/billing/area/get-country-code", a.AccessTokenValue(), map[string]any{"filterForbidden": 1})
+	})
 	if err != nil {
 		return nil, err
 	}
@@ -149,14 +148,16 @@ func (c *Client) GlobalRegisterStatus(a *auth.Auth) (activated bool, needsRegion
 	if a == nil || a.Realm() != "global" {
 		return false, false, "", fmt.Errorf("register status: only global accounts")
 	}
-	req, err := c.globalRegisterReq(http.MethodGet,
-		c.globalRegisterBase()+"/auth/realms/copilot/overseas/user/register?userId="+a.UID,
-		a.AccessTokenValue(), nil)
-	if err != nil {
-		return false, false, "", err
-	}
-	req.Header.Set("X-User-Id", a.UID)
-	code, m, _, err := c.globalRegisterJSON(req)
+	code, m, _, err := c.globalRegisterJSONAuth(a, func() (*http.Request, error) {
+		req, err := c.globalRegisterReq(http.MethodGet,
+			c.globalRegisterBase()+"/auth/realms/copilot/overseas/user/register?userId="+a.UID,
+			a.AccessTokenValue(), nil)
+		if err != nil {
+			return nil, err
+		}
+		req.Header.Set("X-User-Id", a.UID)
+		return req, nil
+	})
 	if err != nil {
 		return false, false, "", err
 	}
@@ -180,12 +181,10 @@ func (c *Client) GlobalSubmitRegion(a *auth.Auth, country GlobalCountry) error {
 		"countryFullName": []string{country.EnName},
 		"countryName":     []string{country.IOS2},
 	}
-	req, err := c.globalRegisterReq(http.MethodPost, c.globalRegisterBase()+"/console/login/account",
-		a.AccessTokenValue(), map[string]any{"attributes": attrs})
-	if err != nil {
-		return err
-	}
-	code, msg, _, err := c.globalRegisterJSON(req)
+	code, msg, _, err := c.globalRegisterJSONAuth(a, func() (*http.Request, error) {
+		return c.globalRegisterReq(http.MethodPost, c.globalRegisterBase()+"/console/login/account",
+			a.AccessTokenValue(), map[string]any{"attributes": attrs})
+	})
 	if err != nil {
 		return err
 	}

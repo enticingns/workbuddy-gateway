@@ -145,10 +145,13 @@ func (p *Panel) importCockpit(w http.ResponseWriter, r *http.Request) {
 		} else {
 			if err := p.cfg.Upstream.DailyCheckin(a); err != nil {
 				log.Printf("panel: import checkin uid=%s: %v", uid, err)
+				p.disableIfSessionDead(uid, err)
 			}
 		}
 		if rm, tt, err := p.cfg.Upstream.UserResource(a); err == nil {
 			p.cfg.Pool.ReenableIfCredits(uid, rm, tt)
+		} else {
+			p.disableIfSessionDead(uid, err)
 		}
 
 		imported++

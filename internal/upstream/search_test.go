@@ -228,7 +228,7 @@ func TestSearchHTTPErrorClassified(t *testing.T) {
 		body   string
 		want   ErrKind
 	}{
-		{http.StatusUnauthorized, `<html>401 Authorization Required</html>`, ErrClient},
+		{http.StatusUnauthorized, `<html>401 Authorization Required</html>`, ErrUnauthorized},
 		{http.StatusTooManyRequests, `{"code":429,"msg":"rate limit exceeded, will reset in 60s"}`, ErrSoftRate},
 		{http.StatusInternalServerError, `{"code":500,"msg":"internal error"}`, ErrServer},
 	}
@@ -237,7 +237,7 @@ func TestSearchHTTPErrorClassified(t *testing.T) {
 			w.WriteHeader(tc.status)
 			_, _ = w.Write([]byte(tc.body))
 		})
-		_, err := c.Search(context.Background(), &auth.Auth{AccessToken: "at", UID: "u"}, "xy", 5, ChatMeta{})
+		_, err := c.Search(context.Background(), &auth.Auth{AccessToken: "at", RefreshToken: "rt", UID: "u"}, "xy", 5, ChatMeta{})
 		var ue *Error
 		if !errors.As(err, &ue) {
 			t.Fatalf("status=%d err=%v want *Error", tc.status, err)

@@ -160,7 +160,7 @@ func (c *Client) ReportDesktopEvent(a *auth.Auth, events ...DesktopEvent) error 
 	// X-Client-* 与设备风控头：官方 5.11+ 的 /v2/report 与 chat 一样带（2026-11-21 实测）。
 	c.injectXClientHeaders(req, a)
 	c.injectDeviceToken(req, a)
-	_, err = c.doJSON(req)
+	_, err = c.doJSONAuth(a, req)
 	return err
 }
 
@@ -259,7 +259,7 @@ func (c *Client) SetAppearanceTheme(a *auth.Auth, resourceKey string) error {
 	if a.UID != "" {
 		req.Header.Set("X-User-Id", a.UID)
 	}
-	_, err = c.doJSON(req)
+	_, err = c.doJSONAuth(a, req)
 	return err
 }
 
@@ -328,7 +328,7 @@ func (c *Client) ReportWebEvent(a *auth.Auth, eventCode, pageURL, elementID, ele
 	if a.UID != "" {
 		req.Header.Set("X-User-Id", a.UID)
 	}
-	_, err = c.doJSON(req)
+	_, err = c.doJSONAuth(a, req)
 	return err
 }
 
@@ -441,7 +441,7 @@ func (c *Client) MarketExpertList(a *auth.Auth, expertType string) ([]MarketExpe
 	var out struct {
 		Experts []MarketExpert `json:"experts"`
 	}
-	data, err := c.doJSON(req)
+	data, err := c.doJSONAuth(a, req)
 	if err != nil {
 		return nil, err
 	}
@@ -472,36 +472,38 @@ func (c *Client) DesktopChatWithExpert(a *auth.Auth, expertID string) (conversat
 	if err != nil {
 		return "", "", err
 	}
-	req, err := http.NewRequest(http.MethodPost, c.chatBase(a)+"/v2/chat/completions", bytes.NewReader(raw))
-	if err != nil {
-		return "", "", err
-	}
-	h := req.Header
-	h.Set("Authorization", "Bearer "+a.AccessTokenValue())
-	h.Set("Content-Type", "application/json")
-	h.Set("Accept", "text/event-stream")
-	h.Set("User-Agent", c.userAgent(a))
-	h.Set("X-Domain", c.chatBase(a))
-	h.Set("X-Product", "SaaS")
-	h.Set("X-User-Id", a.UID)
-	h.Set("X-Conversation-ID", conversationID)
-	h.Set("X-Request-ID", fmt.Sprintf("%d", time.Now().UnixNano()))
-	h.Set("X-Agent-Intent", "craft")
-	h.Set("X-Agent-Type", "main")
-	h.Set("X-IDE-Name", "WorkBuddy")
-	h.Set("X-IDE-Type", "WorkBuddy")
-	h.Set("X-IDE-Version", c.clientVersionFor(a))
-	h.Set("x-codebuddy-request", "1")
-	if expertID != "" {
-		h.Set("X-Expert-Id", expertID)
-	}
-	if os.Getenv("WB2A_DEBUG_CHAT") != "" {
-		fmt.Printf("[dbg] URL=%s\n", req.URL)
-		for k := range req.Header {
-			fmt.Printf("[dbg] %s: %s\n", k, req.Header.Get(k))
+	resp, err := c.doAuthHTTP(a, func() (*http.Request, error) {
+		req, err := http.NewRequest(http.MethodPost, c.chatBase(a)+"/v2/chat/completions", bytes.NewReader(raw))
+		if err != nil {
+			return nil, err
 		}
-	}
-	resp, err := c.HTTP.Do(req)
+		h := req.Header
+		h.Set("Authorization", "Bearer "+a.AccessTokenValue())
+		h.Set("Content-Type", "application/json")
+		h.Set("Accept", "text/event-stream")
+		h.Set("User-Agent", c.userAgent(a))
+		h.Set("X-Domain", c.chatBase(a))
+		h.Set("X-Product", "SaaS")
+		h.Set("X-User-Id", a.UID)
+		h.Set("X-Conversation-ID", conversationID)
+		h.Set("X-Request-ID", fmt.Sprintf("%d", time.Now().UnixNano()))
+		h.Set("X-Agent-Intent", "craft")
+		h.Set("X-Agent-Type", "main")
+		h.Set("X-IDE-Name", "WorkBuddy")
+		h.Set("X-IDE-Type", "WorkBuddy")
+		h.Set("X-IDE-Version", c.clientVersionFor(a))
+		h.Set("x-codebuddy-request", "1")
+		if expertID != "" {
+			h.Set("X-Expert-Id", expertID)
+		}
+		if os.Getenv("WB2A_DEBUG_CHAT") != "" {
+			fmt.Printf("[dbg] URL=%s\n", req.URL)
+			for k := range req.Header {
+				fmt.Printf("[dbg] %s: %s\n", k, req.Header.Get(k))
+			}
+		}
+		return req, nil
+	})
 	if err != nil {
 		return "", "", err
 	}

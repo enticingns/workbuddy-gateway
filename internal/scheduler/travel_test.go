@@ -324,13 +324,17 @@ func TestRunTravelAdoptTriedExpiresNextDay(t *testing.T) {
 // TestRunTravelSkipsDisabledAndFailedAccounts 禁用账号不查；单账号出错不影响后续账号。
 func TestRunTravelSkipsDisabledAndFailedAccounts(t *testing.T) {
 	fastTravel(t)
-	var deadCalls, okDepart, disabledCalls atomic.Int32
+	var deadCalls, deadRefreshCalls, okDepart, disabledCalls atomic.Int32
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch {
 		case r.Header.Get("X-User-Id") == "disabled":
 			disabledCalls.Add(1)
 			w.WriteHeader(401)
 			w.Write([]byte(`{"code":12153,"msg":"Offline user session not found"}`))
+		case r.Header.Get("X-User-Id") == "dead" && r.URL.Path == "/v2/plugin/auth/token/refresh":
+			deadRefreshCalls.Add(1)
+			w.WriteHeader(401)
+			w.Write([]byte(`{"code":12153,"msg":"12153:refresh token failed:idsvc token: invalid_grant: refresh token revoked (http 401)"}`))
 		case r.Header.Get("X-User-Id") == "dead":
 			deadCalls.Add(1)
 			w.WriteHeader(401)
@@ -353,7 +357,13 @@ func TestRunTravelSkipsDisabledAndFailedAccounts(t *testing.T) {
 	s.RunTravelNow()
 
 	if n := deadCalls.Load(); n != 1 {
-		t.Errorf("dead account calls=%d want 1（401 跳过本轮，不强刷 token）", n)
+		t.Errorf("dead account calls=%d want 1（401 先强制 refresh 一次，不重复打业务端点）", n)
+	}
+	if n := deadRefreshCalls.Load(); n != 1 {
+		t.Errorf("dead account refresh calls=%d want 1（401 触发一次 refresh）", n)
+	}
+	if st, ok := p.Status("dead"); !ok || !st.Disabled {
+		t.Errorf("dead account should be disabled after refresh invalid_grant: ok=%v st=%+v", ok, st)
 	}
 	if n := disabledCalls.Load(); n != 0 {
 		t.Errorf("disabled account calls=%d want 0", n)

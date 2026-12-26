@@ -5,6 +5,55 @@
 
 ---
 
+## 2026-12-26：v1.17.1-panel · 修复新账号/会话吊销后持续 401（401 自动刷新 + 终态立即禁用）
+
+### 版本核对：两域 stable 均无更新
+
+| | CN | 国际 |
+|---|---|---|
+| 桌面端 stable | 5.13.2（`5.13.2.46730741-396a5079`，与代码一致） | 5.12.3（`5.12.3.45607466-0c00400a`，与代码一致） |
+| 内嵌 CLI | 2.185.0 | 2.181.0 |
+| gray.latest | 5.14.1（ratio=5，未全量，不跟进） | 5.12.3（ratio=100，与 stable 一致） |
+
+本地已安装的 CN 5.13.2 解包核对：`product.json` 的 `genieVersion=5.13.2` /
+`commit=396a5079cb16c7d9d49ab5d5883f41eebff8c92c` / `date=2026-12-16T13:08:03.995Z`，
+`cli/package.json` 的 `version=2.185.0`，与 `headers.go` / `desktop.go` 常量逐位一致；
+国际线 stable 仍为 5.12.3 / CLI 2.181.0。本轮无需改版本常量。
+
+### 问题：新账号登录成功，但使用后持续 401
+
+现场（生产网关）：
+
+- 新账号 A 通过面板登录成功，但浏览器处于企业切换上下文，token 带
+  `token_source=enterprise_switch`、`domain=www.codebuddy.cn`；登录后约 10 小时上游吊销会话，
+  chat 返回 APISIX `401 Authorization Required` HTML，keepalive 刷新返回
+  `12153 invalid_grant: refresh token revoked`。
+- 旧账号 B 同样在 12-24 被上游吊销 refresh token，之后 chat/签到/余额/任务全部 401。
+- 网关侧三个缺口：
+  1. `Classify` 把 401 HTML 归为 `ErrClient`（只换号不罚），死号留在池里被反复选中；
+  2. 聊天/搜索/任务路径只在 `NeedsRefresh` 时刷新，access token 的 `expiresAt` 还在 2027-01，
+     401 时不会尝试 refresh；
+  3. keepalive 的 12153 要连续 3 次（每天一次）才禁用，`invalid_grant/revoked` 这种终态也要等 3 天。
+
+### 修复
+
+- **错误分类**：新增 `ErrUnauthorized`（401 未带 sessionDead 标记）；`sessionDeadMarkers` 补
+  `invalid_grant` / `refresh token revoked` / `refresh token is invalid`（大小写不敏感）。
+- **401 自动刷新重试一次**：`ChatStreamContext`、`Search`、`doJSONAuth`（billing/growth/tasks/
+  school/desktop/profile/global models 等全部带账号凭证的请求）在 401 时强制 `RefreshToken`
+  并重建 Authorization 头重试同号；刷新成功即恢复，不浪费一次轮转。
+- **终态立即禁用**：refresh 返回 `invalid_grant/revoked`（或账号无 refreshToken）时，
+  handler / scheduler（签到、余额、活跃、旅行、连登、补偿、夜猫子）/ panel（签到、余额、
+  导入、登录后首刷）立即 `Disable("12153 session dead")`；keepalive 对终态首次即禁用，
+  普通 12153 仍保留连续 3 次阈值（防误杀）。
+- **刷新成功但重试仍 401** → `ErrUnauthorized` → handler 禁用（reason `upstream 401 unauthorized`）。
+- **登录提示**：面板登录响应新增 `warning` 字段，企业切换会话在「已添加」提示中显式告警；
+  `login.sh` 同步打印告警。
+- **测试**：新增 `auth_refresh_test.go`（401 刷新重试/终态失败/chat/search）、handler 401 三态
+  测试、keepalive 终态立即禁用测试；更新 401 分类与 travel 401 期望。
+
+---
+
 ## 2026-12-19：v1.17.0-panel · CN 客户端同步到 5.13.2 / CLI 2.185.0
 
 本轮只有**国内线**更新；国际线清单仍是 5.12.3，不动。

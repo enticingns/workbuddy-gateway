@@ -516,6 +516,15 @@ func (h *Handler) fetchDynamicModels() []upstream.ModelInfo {
 	}
 	infos, err := h.cfg.Upstream.FetchModels(acct)
 	if err != nil || len(infos) == 0 {
+		// 探测账号 session 已死（refresh 失败 12153）：立即禁用，避免后续继续选到死号。
+		var ue *upstream.Error
+		if errors.As(err, &ue) && (ue.Kind == upstream.ErrSessionDead || ue.Kind == upstream.ErrUnauthorized) {
+			reason := "12153 session dead"
+			if ue.Kind == upstream.ErrUnauthorized {
+				reason = "upstream 401 unauthorized"
+			}
+			h.cfg.Pool.Disable(acct.UID, reason)
+		}
 		// 拉取失败只进负缓存（5min lastFail），不 NoteError：NoteError 喂的是 chat
 		// 熔断器，models 端点偶发 5xx 跨界惩罚 chat 通道健康的账号；
 		// models 拉取失败 ≠ 账号 chat 不可用。
@@ -1438,6 +1447,9 @@ func isUpstreamTimeout(err error, clientGone bool) bool {
 //     基数经 jitterDur 抖动（防多账号同相位冷却到期再聚团）。
 //   - ErrNotFound → Cooldown(CoolSoft, notFoundCooldown 固定 60s)：短冷却防雪崩。
 //   - ErrSessionDead → Disable：session 死亡，永久禁用（需人工重登）。
+//   - ErrUnauthorized → Disable：401 未带 12153 标记（APISIX 401 HTML 等）。
+//     upstream 的 auth 请求封装已先强制 refresh 一次并重试；仍 401 说明刷新后
+//     token 依旧被拒，按 session 死亡禁用，避免死号留在池里反复被选中返回 401。
 //   - ErrContentBlocked → 不罚账号；passthrough 首遇触发降级重试，最终仍拦则回 400。
 //   - ErrBadParams → 不罚账号，且与 ErrPromptTooLong/ErrImageInvalid 同待遇：
 //     调用方在轮转循环内即刻 400 透传原文终止（换号必然同样失败）。
@@ -1503,6 +1515,8 @@ func (h *Handler) applyErrorPolicy(uid string, kind upstream.ErrKind, body, mode
 		h.cfg.Pool.CooldownSoftRate(uid, jitterDur(wafCooldownBase), time.Time{}, "waf 403 block")
 	case upstream.ErrSessionDead:
 		h.cfg.Pool.Disable(uid, "12153 session dead")
+	case upstream.ErrUnauthorized:
+		h.cfg.Pool.Disable(uid, "upstream 401 unauthorized")
 	case upstream.ErrNotFound:
 		// 404 短冷却（软冷却），防雪崩。固定 notFoundCooldown，不随 soft_rate 退避：
 		// 偶发路径缺失不是限流信号，不该按限流惩罚升级。

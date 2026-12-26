@@ -133,6 +133,7 @@ func (s *Scheduler) CompensationStatusAll() []CompensationRow {
 			st, err := s.cfg.Upstream.GetCompensationStatus(t.a)
 			if err != nil {
 				row.Error = err.Error()
+				s.disableIfSessionDead(t.a, err)
 			} else {
 				row.Status = st
 			}
@@ -200,6 +201,7 @@ func (s *Scheduler) claimOne(a *auth.Auth) CompensationResult {
 		// 旧盲领写法会把这类失败静默吞成「无事发生」。
 		r.Error = err.Error()
 		log.Printf("compensation %s: 查状态失败: %v", logfmt.Label(a.UID, a.Nickname), err)
+		s.disableIfSessionDead(a, err)
 		return r
 	}
 	r.Status = st
@@ -225,6 +227,7 @@ func (s *Scheduler) claimOne(a *auth.Auth) CompensationResult {
 		r.Error = err.Error()
 		log.Printf("compensation %s: 待领 %dc 但领取失败: %v",
 			logfmt.Label(a.UID, a.Nickname), st.CreditNum, err)
+		s.disableIfSessionDead(a, err)
 		return r
 	}
 	r.Claimed, r.Credit = true, credit

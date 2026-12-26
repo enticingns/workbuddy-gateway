@@ -44,6 +44,7 @@ const (
 	ErrPromptTooLong                 // 11115「prompt is too long」→ 请求级错误（上下文超限是请求的问题非账号的问题）：不罚号、不轮转，末端透传原文
 	ErrImageInvalid                  // 图片请求格式/数据无效 → 请求级错误：不罚号、不轮转，末端透传原文
 	ErrUpstreamBusy                  // 6021「queue.full.title」渠道级容量满载（非账号问题）→ 不罚号、不轮转，末端 503 + upstream_busy
+	ErrUnauthorized                  // 401 未带 12153 标记（APISIX 401 HTML / bad token）→ 先强制 refresh 一次，仍 401 则禁用
 	ErrClient                        // 其他 4xx / 业务错误
 )
 
@@ -73,6 +74,8 @@ func (k ErrKind) String() string {
 		return "image_invalid"
 	case ErrUpstreamBusy:
 		return "upstream_busy"
+	case ErrUnauthorized:
+		return "unauthorized"
 	case ErrAccountFault:
 		return "account_fault"
 	case ErrChannelRefused:
@@ -127,7 +130,15 @@ var softRateMarkers = []string{
 	"请求过于频繁", "限流",
 }
 
-var sessionDeadMarkers = []string{"Offline user session not found", "12153"}
+var sessionDeadMarkers = []string{
+	"Offline user session not found",
+	"12153",
+	// refresh token 终态失效（上游 12153 响应体里的 OAuth 错误码/文案）。
+	// 命中即人工重登才能恢复，不能按普通 4xx 只换号不罚。
+	"invalid_grant",
+	"refresh token revoked",
+	"refresh token is invalid",
+}
 
 // isQueueFullBody 判定渠道级容量满载文案（6021 queue.full.title 家族）。
 // 该形态表明上游推理集群排队队列打满，与具体账号无关；换号在任何时刻都会撞
@@ -579,7 +590,7 @@ func Classify(status int, body string) ErrKind {
 	// 不得掩盖它们（429+14017 必须 accountFault，401+12153 混排 "rate limit" 必须
 	// sessionDead——此层 marker 是精确词，比限流层的大范围子串更具体，具体优先于宽泛）。
 	for _, m := range sessionDeadMarkers {
-		if strings.Contains(body, m) {
+		if strings.Contains(body, m) || strings.Contains(lower, strings.ToLower(m)) {
 			return ErrSessionDead
 		}
 	}
@@ -599,6 +610,14 @@ func Classify(status int, body string) ErrKind {
 		if strings.Contains(lower, strings.ToLower(m)) || strings.Contains(body, m) {
 			return ErrAccountFault
 		}
+	}
+	// 401 未带 sessionDead 标记（APISIX 401 Authorization Required HTML 页 /
+	// {"code":9999,"msg":"bad token"} 等）：access token 被上游吊销或失效，但
+	// refresh token 可能仍有效。归 ErrUnauthorized，由 upstream 的 auth 请求封装
+	// 先强制 refresh 一次再重试；刷新失败（12153 invalid_grant）走 ErrSessionDead，
+	// 刷新成功但重试仍 401 则落回本类，由 handler 禁用该号。
+	if status == http.StatusUnauthorized {
+		return ErrUnauthorized
 	}
 	// 14018 是明确的账号积分耗尽业务码。它必须先于通用 429 兜底，否则会被误判为
 	// 可自愈的软限流并在全池冷却时反复兜底选中（issue #175）。仅按结构化 code
@@ -1037,6 +1056,104 @@ func (c *Client) doJSON(req *http.Request) (json.RawMessage, error) {
 	return env.Data, nil
 }
 
+// IsTerminalSessionDead 报告 err 是否为明确的 refresh token 终态失效
+// （invalid_grant / refresh token revoked / refresh token is invalid）。
+// 这类错误重试不会恢复，应立即禁用账号；普通 12153 仍走连续计数阈值。
+func IsTerminalSessionDead(err error) bool {
+	var ue *Error
+	if !errors.As(err, &ue) || ue.Kind != ErrSessionDead {
+		return false
+	}
+	lower := strings.ToLower(ue.Msg)
+	return strings.Contains(lower, "invalid_grant") ||
+		strings.Contains(lower, "revoked") ||
+		strings.Contains(lower, "refresh token is invalid")
+}
+
+// refreshAndSave 强制刷新 token 并落盘（FilePath 非空时）。刷新失败原样返回
+// 上游错误（12153 → ErrSessionDead，调用方据此禁用账号）。
+func (c *Client) refreshAndSave(a *auth.Auth) error {
+	if a == nil {
+		return fmt.Errorf("refresh: nil auth")
+	}
+	if err := c.RefreshToken(a); err != nil {
+		return err
+	}
+	if a.FilePath != "" {
+		if err := a.SaveAtomic(); err != nil {
+			log.Printf("ERR: [upstream] refresh acct=%s: save auth failed: %v", logfmt.Label(a.UID, a.Nickname), err)
+		}
+	}
+	return nil
+}
+
+// replayRequest 克隆请求以便重试：body 用 GetBody 重新取一份（bytes.Reader /
+// bytes.Buffer / strings.Reader 由 http.NewRequest 自动设置 GetBody）。
+func replayRequest(req *http.Request) (*http.Request, error) {
+	req2 := req.Clone(req.Context())
+	if req.Body != nil && req.Body != http.NoBody {
+		if req.GetBody == nil {
+			return nil, fmt.Errorf("cannot replay request body")
+		}
+		body, err := req.GetBody()
+		if err != nil {
+			return nil, err
+		}
+		req2.Body = body
+	}
+	return req2, nil
+}
+
+// doJSONAuth 发带账号凭证的 JSON 请求；上游 401 时强制刷新一次 token 并重建
+// Authorization 头重试。刷新失败原样返回刷新错误（12153 → ErrSessionDead）；
+// 刷新成功但重试仍 401 → 返回 ErrUnauthorized（由 handler 禁用该号）。
+func (c *Client) doJSONAuth(a *auth.Auth, req *http.Request) (json.RawMessage, error) {
+	data, err := c.doJSON(req)
+	if err == nil {
+		return data, nil
+	}
+	var ue *Error
+	if !errors.As(err, &ue) || ue.Status != http.StatusUnauthorized {
+		return nil, err
+	}
+	if rerr := c.refreshAndSave(a); rerr != nil {
+		return nil, rerr
+	}
+	req2, berr := replayRequest(req)
+	if berr != nil {
+		return nil, berr
+	}
+	req2.Header.Set("Authorization", "Bearer "+a.AccessTokenValue())
+	return c.doJSON(req2)
+}
+
+// doAuthHTTP 发带账号凭证的普通 HTTP 请求；上游 401 时强制刷新一次 token 并
+// 用 build 重建请求重试。build 每次调用都必须基于 a 的当前 token 设置
+// Authorization（刷新后才会带上新 token）。返回最终响应（调用方负责关闭 Body）。
+func (c *Client) doAuthHTTP(a *auth.Auth, build func() (*http.Request, error)) (*http.Response, error) {
+	req, err := build()
+	if err != nil {
+		return nil, err
+	}
+	resp, err := c.HTTP.Do(req)
+	if err != nil {
+		return nil, err
+	}
+	if resp.StatusCode != http.StatusUnauthorized {
+		return resp, nil
+	}
+	_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 1<<20))
+	resp.Body.Close()
+	if rerr := c.refreshAndSave(a); rerr != nil {
+		return nil, rerr
+	}
+	req2, err := build()
+	if err != nil {
+		return nil, err
+	}
+	return c.HTTP.Do(req2)
+}
+
 // RefreshToken 刷新 access token；成功时更新 a 的字段（缺省值保留旧值），
 // 调用方负责 SaveAtomic。全程持 a 锁，防止并发 SaveAtomic 读半更新 token。
 // refreshIOTimeout 刷新端点网络 I/O 上限（两段式锁外执行，防上游 hang 长占锁）。
@@ -1142,7 +1259,9 @@ func (c *Client) refreshTokenOnce(a *auth.Auth) error {
 	atBefore := a.AccessToken
 	a.Unlock()
 	if strings.TrimSpace(rtSnapshot) == "" {
-		return fmt.Errorf("no refreshToken")
+		// 无 refreshToken 无法自愈：按 session 死亡返回 *Error，让调用方禁用该号
+		// （此前返回普通 error，handler 会当传输层抖动只换号不罚，死号留在池里反复 401）。
+		return &Error{Kind: ErrSessionDead, Status: http.StatusUnauthorized, Msg: "no refreshToken — re-login required"}
 	}
 
 	endpoint := c.chatBase(a) + "/v2/plugin/auth/token/refresh"
@@ -1264,59 +1383,79 @@ func (c *Client) ChatStreamContext(ctx context.Context, a *auth.Auth, body []byt
 	// 尾部不可达 cancel() 是潜伏 nil-panic，已删；chatPaths 恒非空由构造保证）。
 	for _, path := range c.chatPaths(a) {
 		endpoint := c.chatBase(a) + path
-		req, err := http.NewRequest(http.MethodPost, endpoint, bytes.NewReader(prepared))
-		if err != nil {
-			return nil, 0, nil, err
-		}
-		c.ChatHeaders(req, a, clientIP, meta)
-		if gzipped {
-			// 头必须在 NewRequest 之后设：http.NewRequest 已按 bytes.Reader 算好
-			// Content-Length（= 压缩后长度），Content-Encoding 只是声明编码形态。
-			req.Header.Set("Content-Encoding", "gzip")
-		}
-		// 从调用方 ctx 派生：保留取消传播（父 ctx 取消 → 本 ctx 取消），
-		// 同时 monitorBody.Close 仍能独立 cancel 本分支（空闲掐流）。
-		reqCtx, cancel := context.WithCancel(ctx)
-		req = req.WithContext(reqCtx)
-		resp, err := c.chatHTTP().Do(req)
-		if err != nil {
-			cancel()
-			log.Printf("ERR: [upstream] chat_stream acct=%s: transport error: %v", logfmt.Label(a.UID, a.Nickname), err)
-			// 传输层失败 → 清空共享连接池的空闲连接（连接层加固）：失败连接可能仍
-			// 留在空闲池里，下一个请求会继续捡到它——仅靠 IdleConnTimeout 等过期
-			// 不够，主动清池才断根。
-			roundTripCloseIdle(c.chatHTTP().Transport)
-			return nil, 0, nil, err
-		}
-		if resp.StatusCode >= 400 {
-			raw, rerr := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
-			resp.Body.Close()
-			cancel()
-			// body 读失败（掐流/截断）→ 传输层错误：半截 raw 不交回调用方进 Classify，
-			// 否则 handler 侧 applyErrorPolicy 会按误判分类罚号。
-			if rerr != nil {
-				log.Printf("ERR: [upstream] chat_stream acct=%s: read body: %v", logfmt.Label(a.UID, a.Nickname), rerr)
-				return nil, 0, nil, fmt.Errorf("read body: %w", rerr)
+		// 401 自动刷新重试一次：access token 被上游吊销/失效时先强制 refresh，
+		// 成功则用新 token 重发同一请求（不换号、不浪费一次轮转）；刷新失败
+		// （12153 invalid_grant → ErrSessionDead）原样返回，由 handler 禁用该号。
+		for attempt := 0; ; attempt++ {
+			req, err := http.NewRequest(http.MethodPost, endpoint, bytes.NewReader(prepared))
+			if err != nil {
+				return nil, 0, nil, err
 			}
-			kind := Classify(resp.StatusCode, string(raw))
-			log.Printf("WARN: [upstream] chat_stream acct=%s: upstream %d %s body=%s",
-				logfmt.Label(a.UID, a.Nickname), resp.StatusCode, kind, truncate(string(raw), 200))
-			// ≥400 直接返回（#119 后 global 单路径 /v2，chat 层无 fallback 链）。
-			// 分类一次、随 Kind 信封返回（含 Retry-After 头解析）：
-			// ErrNone 是防御分支（≥400 不应产生 None），返回原文让 handler 兜底。
-			if kind == ErrNone {
-				return nil, resp.StatusCode, raw, nil
+			c.ChatHeaders(req, a, clientIP, meta)
+			if gzipped {
+				// 头必须在 NewRequest 之后设：http.NewRequest 已按 bytes.Reader 算好
+				// Content-Length（= 压缩后长度），Content-Encoding 只是声明编码形态。
+				req.Header.Set("Content-Encoding", "gzip")
 			}
-			ue := &Error{Kind: kind, Status: resp.StatusCode, Msg: truncate(string(raw), 200)}
-			if d, ok := ParseRetryAfter(resp.Header); ok {
-				ue.RetryAfter = d
+			// 从调用方 ctx 派生：保留取消传播（父 ctx 取消 → 本 ctx 取消），
+			// 同时 monitorBody.Close 仍能独立 cancel 本分支（空闲掐流）。
+			reqCtx, cancel := context.WithCancel(ctx)
+			req = req.WithContext(reqCtx)
+			resp, err := c.chatHTTP().Do(req)
+			if err != nil {
+				cancel()
+				log.Printf("ERR: [upstream] chat_stream acct=%s: transport error: %v", logfmt.Label(a.UID, a.Nickname), err)
+				// 传输层失败 → 清空共享连接池的空闲连接（连接层加固）：失败连接可能仍
+				// 留在空闲池里，下一个请求会继续捡到它——仅靠 IdleConnTimeout 等过期
+				// 不够，主动清池才断根。
+				roundTripCloseIdle(c.chatHTTP().Transport)
+				return nil, 0, nil, err
 			}
-			return nil, resp.StatusCode, raw, ue
+			if resp.StatusCode == http.StatusUnauthorized && attempt == 0 {
+				raw, rerr := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
+				resp.Body.Close()
+				cancel()
+				if rerr != nil {
+					log.Printf("ERR: [upstream] chat_stream acct=%s: read body: %v", logfmt.Label(a.UID, a.Nickname), rerr)
+					return nil, 0, nil, fmt.Errorf("read body: %w", rerr)
+				}
+				log.Printf("WARN: [upstream] chat_stream acct=%s: upstream 401 unauthorized, refreshing token and retrying once",
+					logfmt.Label(a.UID, a.Nickname))
+				if rerr := c.refreshAndSave(a); rerr != nil {
+					return nil, resp.StatusCode, raw, rerr
+				}
+				continue
+			}
+			if resp.StatusCode >= 400 {
+				raw, rerr := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
+				resp.Body.Close()
+				cancel()
+				// body 读失败（掐流/截断）→ 传输层错误：半截 raw 不交回调用方进 Classify，
+				// 否则 handler 侧 applyErrorPolicy 会按误判分类罚号。
+				if rerr != nil {
+					log.Printf("ERR: [upstream] chat_stream acct=%s: read body: %v", logfmt.Label(a.UID, a.Nickname), rerr)
+					return nil, 0, nil, fmt.Errorf("read body: %w", rerr)
+				}
+				kind := Classify(resp.StatusCode, string(raw))
+				log.Printf("WARN: [upstream] chat_stream acct=%s: upstream %d %s body=%s",
+					logfmt.Label(a.UID, a.Nickname), resp.StatusCode, kind, truncate(string(raw), 200))
+				// ≥400 直接返回（#119 后 global 单路径 /v2，chat 层无 fallback 链）。
+				// 分类一次、随 Kind 信封返回（含 Retry-After 头解析）：
+				// ErrNone 是防御分支（≥400 不应产生 None），返回原文让 handler 兜底。
+				if kind == ErrNone {
+					return nil, resp.StatusCode, raw, nil
+				}
+				ue := &Error{Kind: kind, Status: resp.StatusCode, Msg: truncate(string(raw), 200)}
+				if d, ok := ParseRetryAfter(resp.Header); ok {
+					ue.RetryAfter = d
+				}
+				return nil, resp.StatusCode, raw, ue
+			}
+			// 成功分支：cancel 所有权交给 monitorBody（其 Close 会 cancel）；
+			// IdleTimeout<=0 时 monitorBody 原样返回底流、无人调 cancel——可接受：
+			// 取消传播由 http.Transport 在 body Close / 父 ctx 取消时处理，连接正常清理。
+			return monitorBody(resp.Body, c.IdleTimeout, cancel), resp.StatusCode, nil, nil
 		}
-		// 成功分支：cancel 所有权交给 monitorBody（其 Close 会 cancel）；
-		// IdleTimeout<=0 时 monitorBody 原样返回底流、无人调 cancel——可接受：
-		// 取消传播由 http.Transport 在 body Close / 父 ctx 取消时处理，连接正常清理。
-		return monitorBody(resp.Body, c.IdleTimeout, cancel), resp.StatusCode, nil, nil
 	}
 	panic("unreachable: chatPaths is never empty") // for range 空集时编译器仍要求兜底 return；chatPaths 恒非空（构造保证），永不触达
 }
@@ -1560,14 +1699,16 @@ func mergeModelInfos(primary, secondary []ModelInfo) []ModelInfo {
 func (c *Client) fetchEnterpriseModels(a *auth.Auth) ([]ModelInfo, error) {
 	// 局部变量名避开 url（本包已 import net/url，同名会造成阅读混淆）。
 	endpoint := c.chatBase(a) + "/console/enterprises/personal/models"
-	req, err := http.NewRequest(http.MethodGet, endpoint, nil)
-	if err != nil {
-		return nil, err
-	}
-	c.CommonHeaders(req, a) // 复用共享请求头（UA/Accept/Content-Type/X-Product/X-Domain）
-	// AccessToken 加锁快照（见 auth.AccessTokenValue：keepalive 刷新在 a.mu 内改写）。
-	req.Header.Set("Authorization", "Bearer "+a.AccessTokenValue())
-	resp, err := c.HTTP.Do(req)
+	resp, err := c.doAuthHTTP(a, func() (*http.Request, error) {
+		req, err := http.NewRequest(http.MethodGet, endpoint, nil)
+		if err != nil {
+			return nil, err
+		}
+		c.CommonHeaders(req, a) // 复用共享请求头（UA/Accept/Content-Type/X-Product/X-Domain）
+		// AccessToken 加锁快照（见 auth.AccessTokenValue：keepalive 刷新在 a.mu 内改写）。
+		req.Header.Set("Authorization", "Bearer "+a.AccessTokenValue())
+		return req, nil
+	})
 	if err != nil {
 		return nil, err
 	}
@@ -1905,25 +2046,27 @@ func v3ConfigDomain(a *auth.Auth, chatBase string) string {
 // ua 为该次请求的 User-Agent；空串等价 codeBuddyIDEUA。该端点对 UA 敏感且**不同 UA 下发
 // 不同模型集合**（见 codeBuddyCLIUA 注释），global 探测据此并发两路取并集。
 func (c *Client) fetchV3ConfigModelMap(a *auth.Auth, ua string) (map[string]ModelInfo, error) {
-	req, err := http.NewRequest(http.MethodGet, c.chatBase(a)+"/v3/config", nil)
-	if err != nil {
-		return nil, err
-	}
-	req.Header.Set("Accept", "application/json, text/plain, */*")
-	req.Header.Set("X-Requested-With", "XMLHttpRequest")
-	// AccessToken 加锁快照（同 fetchEnterpriseModels）。
-	req.Header.Set("Authorization", "Bearer "+a.AccessTokenValue())
-	if a != nil && a.UID != "" {
-		req.Header.Set("X-User-Id", a.UID)
-	}
-	req.Header.Set("X-Domain", v3ConfigDomain(a, c.chatBase(a)))
-	req.Header.Set("X-Product", "SaaS")
 	if ua == "" {
 		ua = codeBuddyIDEUA
 	}
-	req.Header.Set("User-Agent", ua)
-	c.injectCodeBuddyRequest(req)
-	resp, err := c.HTTP.Do(req)
+	resp, err := c.doAuthHTTP(a, func() (*http.Request, error) {
+		req, err := http.NewRequest(http.MethodGet, c.chatBase(a)+"/v3/config", nil)
+		if err != nil {
+			return nil, err
+		}
+		req.Header.Set("Accept", "application/json, text/plain, */*")
+		req.Header.Set("X-Requested-With", "XMLHttpRequest")
+		// AccessToken 加锁快照（同 fetchEnterpriseModels）。
+		req.Header.Set("Authorization", "Bearer "+a.AccessTokenValue())
+		if a != nil && a.UID != "" {
+			req.Header.Set("X-User-Id", a.UID)
+		}
+		req.Header.Set("X-Domain", v3ConfigDomain(a, c.chatBase(a)))
+		req.Header.Set("X-Product", "SaaS")
+		req.Header.Set("User-Agent", ua)
+		c.injectCodeBuddyRequest(req)
+		return req, nil
+	})
 	if err != nil {
 		return nil, err
 	}

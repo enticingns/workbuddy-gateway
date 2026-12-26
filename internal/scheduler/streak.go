@@ -43,6 +43,8 @@ func (s *Scheduler) streakBonusAccount(a *auth.Auth) {
 	// 0.5 礼包/补偿（每号一次，无则业务错误静默跳过）。
 	if credit, err := s.cfg.Upstream.ClaimGift(a); err == nil {
 		log.Printf("streak-bonus %s: 🎊 新手礼包 +%dc", logfmt.Label(a.UID, a.Nickname), credit)
+	} else if s.disableIfSessionDead(a, err) {
+		return
 	}
 	// 补偿改为「先查状态 → 待领才领」（issue #189）：旧写法 `if credit, err :=
 	// ClaimCompensation(...); err == nil` 把「没有补偿」「已经领过」与「领取真的
@@ -53,6 +55,7 @@ func (s *Scheduler) streakBonusAccount(a *auth.Auth) {
 	full, err := s.cfg.Upstream.GrowthStreakFull(a)
 	if err != nil {
 		log.Printf("streak-bonus %s: %v", logfmt.Label(a.UID, a.Nickname), err)
+		s.disableIfSessionDead(a, err)
 		return
 	}
 	statuses := map[string]string{
@@ -68,6 +71,9 @@ func (s *Scheduler) streakBonusAccount(a *auth.Auth) {
 		if err := s.cfg.Upstream.GrowthRedeemTier(a, tier.Tier); err != nil {
 			// 未解锁（403）属预期，静默；其余记日志。
 			log.Printf("streak-bonus %s: redeem %s: %v", logfmt.Label(a.UID, a.Nickname), tier.Tier, err)
+			if s.disableIfSessionDead(a, err) {
+				return
+			}
 			continue
 		}
 		log.Printf("streak-bonus %s: ★ 兑换 %s 档（+%dc +%de 卡×%d 抽奖×%d）",
@@ -77,12 +83,14 @@ func (s *Scheduler) streakBonusAccount(a *auth.Auth) {
 	chances, err := s.cfg.Upstream.LotteryChances(a)
 	if err != nil {
 		log.Printf("streak-bonus %s: lottery summary: %v", logfmt.Label(a.UID, a.Nickname), err)
+		s.disableIfSessionDead(a, err)
 		return
 	}
 	for i := 0; i < chances; i++ {
 		raw, err := s.cfg.Upstream.LotteryDraw(a)
 		if err != nil {
 			log.Printf("streak-bonus %s: draw: %v", logfmt.Label(a.UID, a.Nickname), err)
+			s.disableIfSessionDead(a, err)
 			return
 		}
 		log.Printf("streak-bonus %s: 🎲 第%d抽 %s", logfmt.Label(a.UID, a.Nickname), i+1, compactJSON(raw))
@@ -105,16 +113,25 @@ func compactJSON(raw json.RawMessage) string {
 // 无卡 / 无漏签 / 查询失败均静默（不影响主流程）。
 func (s *Scheduler) makeupYesterday(a *auth.Auth) {
 	missed, err := s.cfg.Upstream.HeatmapYesterdayMissed(a)
-	if err != nil || !missed {
+	if err != nil {
+		s.disableIfSessionDead(a, err)
+		return
+	}
+	if !missed {
 		return
 	}
 	full, err := s.cfg.Upstream.GrowthStreakFull(a)
-	if err != nil || full.MakeupCards.Balance <= 0 {
+	if err != nil {
+		s.disableIfSessionDead(a, err)
+		return
+	}
+	if full.MakeupCards.Balance <= 0 {
 		return
 	}
 	yesterday := time.Now().AddDate(0, 0, -1).Format("2006-01-02")
 	if err := s.cfg.Upstream.UseMakeupCard(a, yesterday); err != nil {
 		log.Printf("streak-bonus %s: 补签 %s 失败: %v", logfmt.Label(a.UID, a.Nickname), yesterday, err)
+		s.disableIfSessionDead(a, err)
 		return
 	}
 	log.Printf("streak-bonus %s: ★ 已用补签卡补签 %s（保连登）", logfmt.Label(a.UID, a.Nickname), yesterday)
