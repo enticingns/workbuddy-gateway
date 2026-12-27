@@ -16,6 +16,7 @@ import (
 	"io"
 	"log"
 	"net/http"
+	"net/url"
 	"os"
 	"path/filepath"
 	"time"
@@ -113,17 +114,45 @@ func doJSON(method, fullURL, bearer string, body io.Reader, origin string) (json
 	return env.Data, resp.StatusCode, nil
 }
 
+// decorateLoginURL 给上游 authUrl 追加登录页提示参数：
+//   - force_login=1：强制走登录表单（不复用浏览器现有会话，避免企业切换上下文自动签发）；
+//   - 企业用户：force_login_type=sso（SSO 企业域名/企业邮箱登录页）。
+func decorateLoginURL(rawURL, loginType string) string {
+	u, err := url.Parse(rawURL)
+	if err != nil || u.Scheme == "" || u.Host == "" {
+		return rawURL
+	}
+	q := u.Query()
+	q.Set("force_login", "1")
+	if loginType == "enterprise" {
+		q.Set("force_login_type", "sso")
+	}
+	u.RawQuery = q.Encode()
+	return u.String()
+}
+
 // loginStart 发起设备授权：POST auth/state 拿授权 URL。
-// body 可带 {"realm":"global"}（缺省 cn）；state 会话记 realm，poll 同 realm 落盘。
+// body 可带 {"realm":"global","login_type":"enterprise"}（缺省 cn / personal）；
+// state 会话记 realm+loginType，poll 同 realm 落盘。
 func (p *Panel) loginStart(w http.ResponseWriter, r *http.Request) {
 	realm := "cn"
+	loginType := "personal"
 	if r.Body != nil {
 		var reqBody struct {
-			Realm string `json:"realm"`
+			Realm          string `json:"realm"`
+			LoginType      string `json:"login_type"`
+			LoginTypeCamel string `json:"loginType"`
 		}
 		if err := json.NewDecoder(io.LimitReader(r.Body, 1<<12)).Decode(&reqBody); err == nil {
 			if reqBody.Realm == "global" {
 				realm = "global"
+			}
+			lt := reqBody.LoginType
+			if lt == "" {
+				lt = reqBody.LoginTypeCamel
+			}
+			if lt == "enterprise" {
+				loginType = "enterprise"
 			}
 		}
 	}
@@ -141,6 +170,7 @@ func (p *Panel) loginStart(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusBadGateway, "auth state: missing state or authUrl")
 		return
 	}
+	authURL := decorateLoginURL(st.AuthURL, loginType)
 	p.loginMu.Lock()
 	// 顺手回收过期会话，防"开弹窗走开"的 state 滞留。
 	for s, sess := range p.logins {
@@ -148,10 +178,10 @@ func (p *Panel) loginStart(w http.ResponseWriter, r *http.Request) {
 			delete(p.logins, s)
 		}
 	}
-	p.logins[st.State] = loginSession{created: time.Now(), realm: realm}
+	p.logins[st.State] = loginSession{created: time.Now(), realm: realm, loginType: loginType}
 	p.loginMu.Unlock()
-	log.Printf("panel: 发起 OAuth 添加账号 realm=%s（state=%s...）", realm, st.State[:min(8, len(st.State))])
-	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "url": st.AuthURL, "state": st.State, "realm": realm})
+	log.Printf("panel: 发起 OAuth 添加账号 realm=%s type=%s（state=%s...）", realm, loginType, st.State[:min(8, len(st.State))])
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "url": authURL, "state": st.State, "realm": realm, "login_type": loginType})
 }
 
 // loginPoll 轮询登录态。未完成 → {done:false}；完成 → 建凭证、落盘、热加载、签到。
@@ -296,6 +326,7 @@ func (p *Panel) loginPoll(w http.ResponseWriter, r *http.Request) {
 		"uid":             acct.UID,
 		"nickname":        acct.Nickname,
 		"realm":           sess.realm,
+		"login_type":      sess.loginType,
 		"credits":         remain,
 		"credits_total":   total,
 		"checkin_message": checkinMsg,

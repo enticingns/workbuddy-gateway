@@ -130,6 +130,7 @@ const loginTTL = 15 * time.Minute
 type loginSession struct {
 	created time.Time
 	realm   string // "cn" / "global"，缺省 cn
+	loginType string // "personal" / "enterprise"，缺省 personal
 }
 
 // New 构建面板。

@@ -1280,10 +1280,11 @@ function openAdd() {
   switchAddTab('login');
   $('addPick').hidden = false;
   $('addLoad').hidden = true; $('addReady').hidden = true;
-  $('addDone').hidden = true; $('addErr').hidden = true;
+  $('addDone').hidden = true; $('addErr').hidden = true; $('addWarn').hidden = true;
   $('importDone').hidden = true; $('importErr').hidden = true;
   $('btnCopyUrl').hidden = true; $('btnOpenUrl').hidden = true;
-  $('btnStartLogin').hidden = false; $('btnStartLogin').disabled = false;
+  $('btnCloseAdd').classList.remove('primary');
+  document.querySelectorAll('#addPick [data-realm]').forEach(b => b.disabled = false);
   stopPoll();
 }
 function switchAddTab(tab) {
@@ -1294,22 +1295,21 @@ function switchAddTab(tab) {
 document.querySelectorAll('#addTabs .tab').forEach(b => {
   b.onclick = () => switchAddTab(b.dataset.tab);
 });
-function startAddLogin() {
-  const realm = (document.querySelector('input[name="addRealm"]:checked') || {}).value || 'cn';
-  $('btnStartLogin').disabled = true;
+function startAddLogin(realm, loginType) {
+  const btns = document.querySelectorAll('#addPick [data-realm]');
+  btns.forEach(b => b.disabled = true);
   $('addLoad').hidden = false; $('addErr').hidden = true;
   $('addWarn').hidden = true; $('btnCloseAdd').classList.remove('primary');
-  api('login/start', { method: 'POST', body: JSON.stringify({ realm }) }).then(r => {
+  api('login/start', { method: 'POST', body: JSON.stringify({ realm, login_type: loginType }) }).then(r => {
     loginState = r.state;
     $('addUrl').textContent = r.url;
     $('addPick').hidden = true; // 选域锁定（会话已按该域发起）
     $('addLoad').hidden = true; $('addReady').hidden = false;
-    $('btnStartLogin').hidden = true;
     $('btnCopyUrl').hidden = false; $('btnOpenUrl').hidden = false;
     loginTimer = setInterval(pollLogin, 3000);
   }).catch(e => {
+    btns.forEach(b => b.disabled = false);
     $('addLoad').hidden = true;
-    $('btnStartLogin').disabled = false;
     $('addErr').hidden = false;
     $('addErr').textContent = e.message;
   });
@@ -1323,7 +1323,7 @@ async function pollLogin() {
       stopPoll();
       $('addReady').hidden = true;
       $('addDone').hidden = false;
-      $('addDone').textContent = '已添加 ' + (r.nickname || r.uid) + (r.realm === 'global' ? '（国际版）' : '') + (r.credits >= 0 ? ' · 积分 ' + r.credits + (r.credits_total > 0 ? '/' + r.credits_total : '') : '') + '，账号已载入池中';
+      $('addDone').textContent = '已添加 ' + (r.nickname || r.uid) + (r.realm === 'global' ? '（国际版）' : '') + (r.login_type === 'enterprise' ? '（企业用户）' : '') + (r.credits >= 0 ? ' · 积分 ' + r.credits + (r.credits_total > 0 ? '/' + r.credits_total : '') : '') + '，账号已载入池中';
       if (r.warning) {
         $('addWarn').hidden = false;
         $('addWarn').textContent = '⚠ ' + r.warning;
@@ -1343,7 +1343,7 @@ async function pollLogin() {
 }
 function closeAdd() { stopPoll(); loginState = null; $('addVeil').classList.remove('on'); $('addWarn').hidden = true; $('btnCloseAdd').classList.remove('primary'); }
 $('btnCloseAdd').onclick = closeAdd;
-$('btnStartLogin').onclick = startAddLogin;
+document.querySelectorAll('#addPick [data-realm]').forEach(b => b.onclick = () => startAddLogin(b.dataset.realm, b.dataset.loginType));
 $('btnOpenUrl').onclick = () => open($('addUrl').textContent, '_blank');
 $('btnCopyUrl').onclick = () => navigator.clipboard.writeText($('addUrl').textContent)
   .then(() => toast('链接已复制', 'ok'), () => toast('复制失败，请手动选择复制', 'err'));

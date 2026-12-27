@@ -5,6 +5,17 @@
 
 ---
 
+## 2026-12-27：v1.17.2-panel · 面板登录链接按「个人账户 / 企业用户」拆分（CN / Global 四入口）
+
+- 添加账号弹窗改为 CN / Global 两个分区，每个分区提供「生成个人账户登录链接」与
+  「生成企业用户登录链接」。
+- 登录链接统一追加 `force_login=1`（强制走登录表单，不复用浏览器现有会话，避免企业切换
+  上下文自动签发）；企业用户链接追加 `force_login_type=sso`（SSO 企业域名/企业邮箱登录页）。
+- `POST /panel/api/login/start` 新增 `login_type`（`personal` / `enterprise`，缺省 `personal`），
+  `login/poll` 返回 `login_type`；新增 `decorateLoginURL` 测试。
+
+---
+
 ## 2026-12-26：v1.17.1-panel · 修复新账号/会话吊销后持续 401（401 自动刷新 + 终态立即禁用）
 
 ### 版本核对：两域 stable 均无更新

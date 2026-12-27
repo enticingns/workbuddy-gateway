@@ -1,6 +1,7 @@
 package panel
 
 import (
+	"net/url"
 	"testing"
 )
 
@@ -39,5 +40,43 @@ func TestLoginEndpoints(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+// TestDecorateLoginURL 登录链接装饰：个人/企业都带 force_login=1（强制重新登录，
+// 不复用浏览器现有会话）；企业用户额外带 force_login_type=sso（SSO 企业登录页）。
+func TestDecorateLoginURL(t *testing.T) {
+	cases := []struct {
+		name      string
+		raw       string
+		loginType string
+		wantType  string
+	}{
+		{"personal cn", "https://copilot.tencent.com/login?platform=CLI&state=s1", "personal", ""},
+		{"enterprise cn", "https://copilot.tencent.com/login?platform=CLI&state=s1", "enterprise", "sso"},
+		{"enterprise global", "https://www.workbuddy.ai/login?platform=CLI&state=s2", "enterprise", "sso"},
+		{"empty type defaults personal", "https://www.workbuddy.ai/login?platform=CLI&state=s3", "", ""},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			got := decorateLoginURL(c.raw, c.loginType)
+			u, err := url.Parse(got)
+			if err != nil {
+				t.Fatalf("parse %q: %v", got, err)
+			}
+			q := u.Query()
+			if q.Get("force_login") != "1" {
+				t.Errorf("force_login=%q want 1", q.Get("force_login"))
+			}
+			if q.Get("force_login_type") != c.wantType {
+				t.Errorf("force_login_type=%q want %q", q.Get("force_login_type"), c.wantType)
+			}
+			if q.Get("state") == "" || q.Get("platform") != "CLI" {
+				t.Errorf("original params lost: %q", got)
+			}
+		})
+	}
+	if got := decorateLoginURL("://bad", "enterprise"); got != "://bad" {
+		t.Errorf("invalid url should be returned as-is, got %q", got)
 	}
 }
