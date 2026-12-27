@@ -116,16 +116,23 @@ func doJSON(method, fullURL, bearer string, body io.Reader, origin string) (json
 
 // decorateLoginURL 给上游 authUrl 追加登录页提示参数：
 //   - force_login=1：强制走登录表单（不复用浏览器现有会话，避免企业切换上下文自动签发）；
-//   - 企业用户：force_login_type=sso（SSO 企业域名/企业邮箱登录页）。
-func decorateLoginURL(rawURL, loginType string) string {
+//   - 企业用户：force_login_type=sso（SSO 企业域名/企业邮箱登录页）；
+//   - 个人账户：CN 用手机号登录（phone）、Global 用邮箱登录（email）——实测微信登录
+//     签发的 token 带 token_source=enterprise_switch，oneid 手机号/邮箱登录才是普通个人会话。
+func decorateLoginURL(rawURL, realm, loginType string) string {
 	u, err := url.Parse(rawURL)
 	if err != nil || u.Scheme == "" || u.Host == "" {
 		return rawURL
 	}
 	q := u.Query()
 	q.Set("force_login", "1")
-	if loginType == "enterprise" {
+	switch {
+	case loginType == "enterprise":
 		q.Set("force_login_type", "sso")
+	case realm == "global":
+		q.Set("force_login_type", "email")
+	default:
+		q.Set("force_login_type", "phone")
 	}
 	u.RawQuery = q.Encode()
 	return u.String()
@@ -170,7 +177,7 @@ func (p *Panel) loginStart(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusBadGateway, "auth state: missing state or authUrl")
 		return
 	}
-	authURL := decorateLoginURL(st.AuthURL, loginType)
+	authURL := decorateLoginURL(st.AuthURL, realm, loginType)
 	p.loginMu.Lock()
 	// 顺手回收过期会话，防"开弹窗走开"的 state 滞留。
 	for s, sess := range p.logins {

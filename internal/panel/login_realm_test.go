@@ -44,22 +44,25 @@ func TestLoginEndpoints(t *testing.T) {
 }
 
 // TestDecorateLoginURL 登录链接装饰：个人/企业都带 force_login=1（强制重新登录，
-// 不复用浏览器现有会话）；企业用户额外带 force_login_type=sso（SSO 企业登录页）。
+// 不复用浏览器现有会话）；个人 CN 走手机号（phone）、Global 走邮箱（email），
+// 企业用户走 SSO（sso）。
 func TestDecorateLoginURL(t *testing.T) {
 	cases := []struct {
 		name      string
 		raw       string
+		realm     string
 		loginType string
 		wantType  string
 	}{
-		{"personal cn", "https://copilot.tencent.com/login?platform=CLI&state=s1", "personal", ""},
-		{"enterprise cn", "https://copilot.tencent.com/login?platform=CLI&state=s1", "enterprise", "sso"},
-		{"enterprise global", "https://www.workbuddy.ai/login?platform=CLI&state=s2", "enterprise", "sso"},
-		{"empty type defaults personal", "https://www.workbuddy.ai/login?platform=CLI&state=s3", "", ""},
+		{"personal cn", "https://copilot.tencent.com/login?platform=CLI&state=s1", "cn", "personal", "phone"},
+		{"enterprise cn", "https://copilot.tencent.com/login?platform=CLI&state=s1", "cn", "enterprise", "sso"},
+		{"personal global", "https://www.workbuddy.ai/login?platform=CLI&state=s2", "global", "personal", "email"},
+		{"enterprise global", "https://www.workbuddy.ai/login?platform=CLI&state=s2", "global", "enterprise", "sso"},
+		{"empty type defaults personal", "https://www.workbuddy.ai/login?platform=CLI&state=s3", "global", "", "email"},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
-			got := decorateLoginURL(c.raw, c.loginType)
+			got := decorateLoginURL(c.raw, c.realm, c.loginType)
 			u, err := url.Parse(got)
 			if err != nil {
 				t.Fatalf("parse %q: %v", got, err)
@@ -76,7 +79,7 @@ func TestDecorateLoginURL(t *testing.T) {
 			}
 		})
 	}
-	if got := decorateLoginURL("://bad", "enterprise"); got != "://bad" {
+	if got := decorateLoginURL("://bad", "cn", "enterprise"); got != "://bad" {
 		t.Errorf("invalid url should be returned as-is, got %q", got)
 	}
 }
