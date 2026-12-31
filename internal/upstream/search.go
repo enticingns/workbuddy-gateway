@@ -72,8 +72,8 @@ type SearchOutcome struct {
 
 // SearchHeaders 搜索请求头。
 //
-// 复用 ChatHeaders 的桌面端全套头族（UA 三段式 / X-CodeBuddy-Request /
-// x-stainless-* / acp-connection-id / Authorization / X-User-Id / 企业与域头 /
+// 复用 ChatHeaders 的桌面端全套头族（UA 三段式 / x-stainless-* /
+// Authorization / X-User-Id / 企业与域头 /
 // X-Agent-Purpose + X-IDE-* + X-Product / X-Device-Token /
 // 会话头族 X-Conversation-* + X-Request-ID + X-Root-Request-ID + B3/traceparent），
 // 再按官方 WebSearchTool 的差异覆盖三处：

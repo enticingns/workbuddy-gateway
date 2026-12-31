@@ -5,6 +5,56 @@
 
 ---
 
+## 2026-12-31：v1.17.5-panel · 按官方 5.14.2 / 5.13.4 真机抓包修复登录端点与出站头族
+
+### 真机抓包结论（CN 5.14.2 / Global 5.13.4，全流程）
+
+- **登录端点**：官方 CN 客户端 `POST https://www.workbuddy.cn/v2/plugin/auth/state?platform=workbuddy`
+  → `authUrl=https://www.workbuddy.cn/login?platform=workbuddy&state=…`；Global 为
+  `https://www.workbuddy.ai/v2/plugin/auth/state?platform=workbuddy-ai`。旧网关使用
+  `copilot.tencent.com` + `platform=CLI`，且带官方登录请求不发的 `Origin`/`Referer`/
+  `X-Requested-With` 与旧 UA `CLI/2.63.2 CodeBuddy/2.63.2`。
+- **官方登录请求头族**：CLI 形态 UA（CN `WorkBuddy/5.14.2 WorkBuddy/5.14.2 CLI/2.191.1`、
+  Global `workbuddy-ai/5.13.4 workbuddy-ai/5.13.4 CLI/2.185.0`）、`X-Client-*`、`X-Product: SaaS`、
+  `X-Request-ID`、`X-Device-Token`；CN 5.14+ 另带 `X-IDE-Version` + `X-Product-Version`；
+  无 bearer 时 5 个 `X-No-*: true`（Global 无 `X-No-Tenant-Id`），带 bearer 时
+  `Authorization` + `X-No-User-Id/Enterprise-Id/Department-Info`；`X-Domain` 仅 state/account 带。
+- **登录后取账号**：CN 官方登录后直接 `GET /v2/plugin/account`（Bearer）；Global 走
+  `GET /v2/plugin/login/account?state=`。网关 `loginPoll` 保留 login/account 为主，新增
+  `/v2/plugin/account` 兜底。
+- **token claims 发现**：官方 CN 手机号登录与微信扫码登录签发的 token 均带
+  `token_source=enterprise_switch`（`login_method=phone` / `wechat`、`azp=console`）——
+  该声明是 console 登录页的固有签发形态，与登录方式无关，也不是异常会话判据；
+  官方登录后所有接口（chat / report / daily-checkin / billing / growth）均正常 200。
+  据此移除面板与 `login.sh` 的 enterprise_switch 告警（不再要求用户移除账号重登）。
+- **出站头族漂移修复**（CN 5.14.2 / Global 5.13.4 抓包逐项对齐）：
+  - 移除：`X-CodeBuddy-Request`（新客户端全量请求零命中）、`acp-connection-id`、
+    chat 的 `X-Requested-With`（仅 `/v3/config` 保留）；
+  - 新增：`X-Agent-Core: agent-cli`、`X-Feature-Module: task_local`（main chat）、
+    `X-Auth-Method: bearer`、`X-Userinfo: base64({"uin":"<uid>","owner_uin":"<ent>","token_source":"bearer"})`
+    （`owner_uin` 仅企业号带）；
+  - `baggage` 扩为官方 7 段格式：`buddyId=,buddyName=,workbuddy.prompt_request_id=<trace>`,
+    `workbuddy.client_send_time=<ms>`, `codebuddy.session_id=<conv>`,
+    `workbuddy.client_platform=pc`, `codebuddy.conversation_request_id=<req>`, `x-agent-intent=craft`；
+  - CN ≥ 5.14 全量请求（CommonHeaders / BillingHeaders / 登录）新增 `X-IDE-Version` +
+    `X-Product-Version`（值=客户端版本）；chat 仅带 `X-IDE-Version`（官方 chat 无
+    `X-Product-Version`）；Global 5.13.4 两个都不带（按版本门控）；
+  - `internal/upstream/headers.go` 新增导出 helper（`DefaultClientVersionForRealm` /
+    `DefaultCliVersionForRealm` / `DefaultApplicationNameForRealm` /
+    `DefaultClientUserAgentForRealm` / `ClientVersionAtLeast` / `DeviceTokenValue`），
+    面板登录与 `cmd/login` 复用同一版本源与头族。
+
+### 代码
+
+- `internal/panel/login.go`：CN 登录端点改为 `www.workbuddy.cn` + `platform=workbuddy`、
+  Global 改为 `platform=workbuddy-ai`；`doJSON` 改按 realm 注入官方登录头族；
+  `loginPoll` 新增 `/v2/plugin/account` 兜底；移除 enterprise_switch 告警。
+- `cmd/login/main.go`：同步新端点、platform 与官方登录头族；poll 账号兜底同上。
+- `internal/upstream/headers.go` / `client.go`：出站头族同步（见上）。
+- `login.sh`：移除 enterprise_switch 告警；`README.md`、测试同步更新；版本号升至 `1.17.5-panel`。
+
+---
+
 ## 2026-12-31：v1.17.4-panel · 客户端版本同步到 CN 5.14.2 / CLI 2.191.1、国际 5.13.4 / CLI 2.185.0
 
 ### 版本核对（官方更新接口为准）

@@ -1,4 +1,4 @@
-// login.go 面板内嵌的 WorkBuddy CN OAuth 设备授权流程（cmd/login 的进程内移植）。
+// login.go 面板内嵌的 WorkBuddy OAuth 设备授权流程（cmd/login 的进程内移植）。
 //
 //	POST /panel/api/login/start → 拿 state+authUrl，state 存进程内（不再落 /tmp，
 //	  原方案在 Windows 上不可用），返回授权 URL；
@@ -6,7 +6,13 @@
 //	  完成后取 uid/nickname、凭证落盘 auths/workbuddy-<uid>.json、热加载进池
 //	  （pool.Add + Revive），并顺带签到 + 余额刷新 —— 免重启加载新账号。
 //
-// 无 PKCE（workbuddy 设备流由服务端签发 state），请求头与上游端点与 cmd/login 保持一致。
+// 无 PKCE（workbuddy 设备流由服务端签发 state）。端点与请求头对齐官方客户端
+// 2026-12-31 真机抓包（CN 5.14.2 / Global 5.13.4）：
+//   - CN：https://www.workbuddy.cn/v2/plugin/auth/state?platform=workbuddy
+//   - Global：https://www.workbuddy.ai/v2/plugin/auth/state?platform=workbuddy-ai
+//
+// 官方登录请求不发 Origin/Referer/X-Requested-With，UA 为 CLI 形态三段式，
+// 并带 X-Client-* / X-Product / X-Request-ID / X-Device-Token / X-No-* 等头族。
 package panel
 
 import (
@@ -22,43 +28,92 @@ import (
 	"time"
 
 	"github.com/enticingns/workbuddy-gateway/internal/auth"
+	"github.com/enticingns/workbuddy-gateway/internal/session"
+	"github.com/enticingns/workbuddy-gateway/internal/upstream"
 )
 
 const (
-	upstreamBaseCN      = "https://copilot.tencent.com"
-	upstreamBaseGlobal  = "https://www.workbuddy.ai"
-	clientUA            = "CLI/2.63.2 CodeBuddy/2.63.2"
-	originRefererCN     = "https://www.codebuddy.cn"
-	originRefererGlobal = "https://www.workbuddy.ai"
+	upstreamBaseCN     = "https://www.workbuddy.cn"
+	upstreamBaseGlobal = "https://www.workbuddy.ai"
 )
 
-// loginEndpoints 按 realm 返回设备授权三端点（auth/state、token、account）+ Origin。
-// realm=="global" → 国际版（workbuddy.ai 同域）；cn/非法/缺省 → CN（零回归）。
-func loginEndpoints(realm string) (state, token, account, origin string) {
+// loginPlatform 官方登录页 platform 参数：CN `workbuddy`（product.json
+// authentication.attributes.platform）、Global `workbuddy-ai`。
+// 旧值 `CLI` 已不被官方 5.14.2 / 5.13.4 客户端使用。
+func loginPlatform(realm string) string {
 	if realm == "global" {
-		base := upstreamBaseGlobal
-		return base + "/v2/plugin/auth/state?platform=CLI",
-			base + "/v2/plugin/auth/token?state=",
-			base + "/v2/plugin/login/account?state=",
-			originRefererGlobal
+		return "workbuddy-ai"
 	}
+	return "workbuddy"
+}
+
+// loginDomain 返回 realm 对应的官方域（X-Domain 取值）。
+func loginDomain(realm string) string {
+	if realm == "global" {
+		return "www.workbuddy.ai"
+	}
+	return "www.workbuddy.cn"
+}
+
+// loginEndpoints 按 realm 返回设备授权端点（auth/state、auth/token、login/account）
+// 与账号兜底端点（/v2/plugin/account，CN 官方登录后直接调它取账号信息）。
+// realm=="global" → 国际版（www.workbuddy.ai）；cn/非法/缺省 → CN（www.workbuddy.cn）。
+func loginEndpoints(realm string) (state, token, account, accountFallback string) {
 	base := upstreamBaseCN
-	return base + "/v2/plugin/auth/state?platform=CLI",
+	if realm == "global" {
+		base = upstreamBaseGlobal
+	}
+	platform := loginPlatform(realm)
+	return base + "/v2/plugin/auth/state?platform=" + platform,
 		base + "/v2/plugin/auth/token?state=",
 		base + "/v2/plugin/login/account?state=",
-		originRefererCN
+		base + "/v2/plugin/account"
 }
 
 // loginHTTP 设备授权专用 client：短超时、无 cookie（每请求携带 state，无会话态）。
 var loginHTTP = &http.Client{Timeout: 30 * time.Second}
 
-func commonHeaders(req *http.Request, origin string) {
-	req.Header.Set("Content-Type", "application/json")
+// loginHeaders 注入官方登录请求头族（CN 5.14.2 / Global 5.13.4 抓包）：
+//   - Accept 宽松形态 + CLI 形态 UA（<app>/<ver> <app>/<ver> CLI/<cli>）；
+//   - X-Client-Version/Platform/Product、X-Product=SaaS、X-Request-ID（32 hex）、X-Device-Token；
+//   - CN >= 5.14 另带 X-IDE-Version + X-Product-Version（Global 5.13.4 不带）；
+//   - 无 bearer：X-No-Authorization/User-Id/Enterprise-Id/Department-Info(/Tenant-Id): true；
+//     带 bearer：Authorization + X-No-User-Id/Enterprise-Id/Department-Info(/Tenant-Id): true；
+//   - X-Domain 仅 auth/state 与 account 请求携带（auth/token 官方不带）；
+//   - 官方不发 Origin / Referer / X-Requested-With。
+func loginHeaders(req *http.Request, realm, bearer, deviceToken string, withDomain bool) {
+	ver := upstream.DefaultClientVersionForRealm(realm)
 	req.Header.Set("Accept", "application/json, text/plain, */*")
-	req.Header.Set("X-Requested-With", "XMLHttpRequest")
-	req.Header.Set("Origin", origin)
-	req.Header.Set("Referer", origin+"/")
-	req.Header.Set("User-Agent", clientUA)
+	if req.Method == http.MethodPost {
+		req.Header.Set("Content-Type", "application/json")
+	}
+	req.Header.Set("User-Agent", upstream.DefaultClientUserAgentForRealm(realm))
+	req.Header.Set("X-Request-ID", session.NewMessageID())
+	req.Header.Set("X-Product", "SaaS")
+	if deviceToken != "" {
+		req.Header.Set("X-Device-Token", deviceToken)
+	}
+	req.Header.Set("X-Client-Version", ver)
+	req.Header.Set("X-Client-Platform", "windows")
+	req.Header.Set("X-Client-Product", upstream.DefaultApplicationNameForRealm(realm))
+	if upstream.ClientVersionAtLeast(ver, 5, 14) {
+		req.Header.Set("X-IDE-Version", ver)
+		req.Header.Set("X-Product-Version", ver)
+	}
+	if withDomain {
+		req.Header.Set("X-Domain", loginDomain(realm))
+	}
+	if bearer != "" {
+		req.Header.Set("Authorization", "Bearer "+bearer)
+	} else {
+		req.Header.Set("X-No-Authorization", "true")
+	}
+	req.Header.Set("X-No-User-Id", "true")
+	req.Header.Set("X-No-Enterprise-Id", "true")
+	req.Header.Set("X-No-Department-Info", "true")
+	if realm != "global" {
+		req.Header.Set("X-No-Tenant-Id", "true")
+	}
 }
 
 // validUID 校验上游返回的 uid 是否可安全用于拼文件名。
@@ -85,16 +140,13 @@ type apiEnvelope struct {
 	Data json.RawMessage `json:"data"`
 }
 
-// doJSON 发一次 JSON 请求并解信封。origin 为 Origin/Referer 基础域（随 realm 切）。
-func doJSON(method, fullURL, bearer string, body io.Reader, origin string) (json.RawMessage, int, error) {
+// doJSON 发一次 JSON 请求并解信封。realm 决定头族与版本；withDomain 控制是否带 X-Domain。
+func doJSON(method, fullURL, bearer string, body io.Reader, realm, deviceToken string, withDomain bool) (json.RawMessage, int, error) {
 	req, err := http.NewRequest(method, fullURL, body)
 	if err != nil {
 		return nil, 0, err
 	}
-	commonHeaders(req, origin)
-	if bearer != "" {
-		req.Header.Set("Authorization", "Bearer "+bearer)
-	}
+	loginHeaders(req, realm, bearer, deviceToken, withDomain)
 	resp, err := loginHTTP.Do(req)
 	if err != nil {
 		return nil, 0, err
@@ -115,10 +167,13 @@ func doJSON(method, fullURL, bearer string, body io.Reader, origin string) (json
 }
 
 // decorateLoginURL 给上游 authUrl 追加登录页提示参数：
-//   - force_login=1：强制走登录表单（不复用浏览器现有会话，避免企业切换上下文自动签发）；
+//   - force_login=1：强制走登录表单（不复用浏览器现有会话）；
 //   - 企业用户：force_login_type=sso（SSO 企业域名/企业邮箱登录页）；
-//   - 个人账户：CN 用手机号登录（phone）、Global 用邮箱登录（email）——实测微信登录
-//     签发的 token 带 token_source=enterprise_switch，oneid 手机号/邮箱登录才是普通个人会话。
+//   - 个人账户：CN 用手机号登录（phone）、Global 用邮箱登录（email）。
+//
+// 注：2026-12-31 官方客户端抓包实测，CN 手机号与微信扫码登录签发的 token claims
+// 均带 token_source=enterprise_switch（console 登录页 azp=console 的固有形态），
+// 该声明不是登录方式或异常会话的判据。
 func decorateLoginURL(rawURL, realm, loginType string) string {
 	u, err := url.Parse(rawURL)
 	if err != nil || u.Scheme == "" || u.Host == "" {
@@ -163,8 +218,8 @@ func (p *Panel) loginStart(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 	}
-	epState, _, _, origin := loginEndpoints(realm)
-	data, status, err := doJSON(http.MethodPost, epState, "", bytes.NewReader([]byte("{}")), origin)
+	epState, _, _, _ := loginEndpoints(realm)
+	data, status, err := doJSON(http.MethodPost, epState, "", bytes.NewReader([]byte("{}")), realm, p.deviceToken(), true)
 	if err != nil {
 		writeErr(w, http.StatusBadGateway, fmt.Sprintf("auth state (upstream %d): %v", status, err))
 		return
@@ -205,10 +260,11 @@ func (p *Panel) loginPoll(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusNotFound, "unknown or expired state（请重新发起添加账号）")
 		return
 	}
-	_, epToken, epAcct, origin := loginEndpoints(sess.realm)
+	_, epToken, epAcct, epAcctFallback := loginEndpoints(sess.realm)
+	deviceToken := p.deviceToken()
 
 	// auth/token 是权威登录状态端点：pending 时业务 code 非 0（"login ing"）。
-	tokRaw, _, err := doJSON(http.MethodGet, epToken+state, "", nil, origin)
+	tokRaw, _, err := doJSON(http.MethodGet, epToken+state, "", nil, sess.realm, deviceToken, false)
 	if err != nil {
 		// pending / 未完成：面板前端继续轮询。
 		writeJSON(w, http.StatusOK, map[string]any{"done": false, "message": err.Error()})
@@ -231,8 +287,15 @@ func (p *Panel) loginPoll(w http.ResponseWriter, r *http.Request) {
 		EnterpriseID string `json:"enterpriseId"`
 		Nickname     string `json:"nickname"`
 	}
-	if acctRaw, _, err := doJSON(http.MethodGet, epAcct+state, tok.AccessToken, nil, origin); err == nil {
+	if acctRaw, _, err := doJSON(http.MethodGet, epAcct+state, tok.AccessToken, nil, sess.realm, deviceToken, true); err == nil {
 		_ = json.Unmarshal(acctRaw, &acct)
+	}
+	// CN 官方 5.14.2 登录后直接 GET /v2/plugin/account（Bearer）取账号信息；
+	// login/account 拿不到 uid 时按官方形态兜底（该端点无 enterpriseId）。
+	if acct.UID == "" {
+		if acctRaw, _, err := doJSON(http.MethodGet, epAcctFallback, tok.AccessToken, nil, sess.realm, deviceToken, true); err == nil {
+			_ = json.Unmarshal(acctRaw, &acct)
+		}
 	}
 	if acct.UID == "" {
 		writeErr(w, http.StatusBadGateway, "login done but no uid（token 已发但账号信息获取失败，请重试）")
@@ -282,7 +345,6 @@ func (p *Panel) loginPoll(w http.ResponseWriter, r *http.Request) {
 	// realm 分支：CN 走 DailyCheckin；global 无 CN 签到体系，改为注册激活 + trial 领取
 	// （D4 门控同 scheduler：CN 任务端点对 global 不发起任何调用）。
 	checkinMsg := ""
-	warning := ""
 	remain := int64(-1)
 	total := int64(0)
 	if sess.realm == "global" {
@@ -321,13 +383,8 @@ func (p *Panel) loginPoll(w http.ResponseWriter, r *http.Request) {
 	delete(p.logins, state)
 	p.loginMu.Unlock()
 	log.Printf("panel: 新账号已热加载 uid=%s nickname=%q realm=%s（免重启生效）", acct.UID, acct.Nickname, sess.realm)
-	// 企业切换会话预警：该形态下 /v2/report 行为事件被上游静默丢弃（200 不计分），
-	// 成长任务全部无法点亮（签到/列表/额度/领养照常）。当场给出修复路径，
-	// 避免用户事后对着「已上报但进度 0/x」排查（见 auth.IsEnterpriseSession）。
-	if a.IsEnterpriseSession() && !a.IsEnterprise() {
-		warning = "检测到企业切换会话（token_source=enterprise_switch）：成长任务会被上游忽略，且会话随时可能被上游吊销导致 401。请移除该账号，在浏览器退出 codebuddy.cn 登录（或改用无痕/隐私窗口）后重新打开授权链接，以个人身份登录"
-		log.Printf("panel: WARN uid=%s 的凭证为企业切换会话（token_source=enterprise_switch）：成长任务行为事件会被上游静默丢弃，且会话可能被上游吊销；建议移除该账号，在浏览器退出 codebuddy.cn 登录（或用无痕窗口）后以个人身份重新登录", acct.UID)
-	}
+	// 注：官方 CN 登录（手机号/微信）token claims 恒带 token_source=enterprise_switch，
+	// 属 console 登录页的正常签发形态，不再据此告警或要求用户重登。
 	writeJSON(w, http.StatusOK, map[string]any{
 		"done":            true,
 		"uid":             acct.UID,
@@ -337,7 +394,7 @@ func (p *Panel) loginPoll(w http.ResponseWriter, r *http.Request) {
 		"credits":         remain,
 		"credits_total":   total,
 		"checkin_message": checkinMsg,
-		"warning":         warning,
+		"warning":         "",
 	})
 }
 
@@ -354,6 +411,14 @@ func joinMsg(parts ...string) string {
 		out += s
 	}
 	return out
+}
+
+// deviceToken 返回配置的全局 X-Device-Token（upstream 为 nil 时为空）。
+func (p *Panel) deviceToken() string {
+	if p.cfg.Upstream == nil {
+		return ""
+	}
+	return p.cfg.Upstream.DeviceTokenValue()
 }
 
 // loginRegions 返回 global 注册可选地区（panel 前端选地区弹窗用；CN 不调用）。

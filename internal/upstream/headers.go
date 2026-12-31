@@ -7,14 +7,21 @@
 // 2026-12-19 跟进 CN 5.13.2 / CLI 2.185.0（国际线仍 5.12.3，头族与 SDK 7.39.0 均无变化）；
 // 2026-12-31 跟进 CN 5.14.2 / CLI 2.191.1、国际 5.13.4 / CLI 2.185.0（安装包解包核对，
 // 头族、Electron 37.10.3-47、Node v22.21.1 与 SDK 7.39.0 均无变化）。
+// 2026-12-31 按 CN 5.14.2 / 国际 5.13.4 真机抓包复核出站头族：
+//   - 移除 X-CodeBuddy-Request（新客户端全量请求零命中）、acp-connection-id、chat 的 X-Requested-With；
+//   - CN >= 5.14 全量请求新增 X-IDE-Version + X-Product-Version（chat 仅 X-IDE-Version）；
+//   - chat 新增 X-Agent-Core=agent-cli、X-Feature-Module=task_local（main）、X-Auth-Method=bearer、
+//     X-Userinfo=base64({uin,owner_uin?,token_source:"bearer"})，baggage 扩为 7 段官方格式。
 package upstream
 
 import (
+	"encoding/base64"
+	"encoding/json"
 	"net/http"
 	"net/url"
 	"strconv"
 	"strings"
-	"sync"
+	"time"
 
 	"github.com/enticingns/workbuddy-gateway/internal/auth"
 	"github.com/enticingns/workbuddy-gateway/internal/session"
@@ -140,6 +147,48 @@ func (c *Client) cliVersionFor(a *auth.Auth) string {
 	return defaultCliVersionCN
 }
 
+// DefaultClientVersionForRealm 返回 realm 对应的官方桌面端默认版本
+// （CN 5.14.2 / global 5.13.4），供面板/登录工具等复用同一版本源。
+func DefaultClientVersionForRealm(realm string) string {
+	if realm == "global" {
+		return defaultClientVersionGlobal
+	}
+	return defaultClientVersionCN
+}
+
+// DefaultCliVersionForRealm 返回 realm 对应的官方内嵌 CLI 默认版本
+// （CN 2.191.1 / global 2.185.0）。
+func DefaultCliVersionForRealm(realm string) string {
+	if realm == "global" {
+		return defaultCliVersionGlobal
+	}
+	return defaultCliVersionCN
+}
+
+// DefaultApplicationNameForRealm 返回 realm 对应的 applicationName
+// （CN `WorkBuddy` / global `workbuddy-ai`，即 product.json 的 applicationName）。
+func DefaultApplicationNameForRealm(realm string) string {
+	if realm == "global" {
+		return "workbuddy-ai"
+	}
+	return "WorkBuddy"
+}
+
+// DefaultClientUserAgentForRealm 返回 realm 的官方 CLI 形态 UA：
+// `<app>/<ver> <app>/<ver> CLI/<cli>`（登录/设备授权等 CLI 层请求实测形态；
+// 与 chat 路径 `WorkBuddy/<ver> <app>/<ver> CLI/<cli>` 的首段不同）。
+func DefaultClientUserAgentForRealm(realm string) string {
+	app := DefaultApplicationNameForRealm(realm)
+	ver := DefaultClientVersionForRealm(realm)
+	return app + "/" + ver + " " + app + "/" + ver + " CLI/" + DefaultCliVersionForRealm(realm)
+}
+
+// ClientVersionAtLeast 是 clientVersionAtLeast 的导出包装：面板登录流程按版本
+// 判断是否下发 X-IDE-Version / X-Product-Version（CN 5.14+ 才带）。
+func ClientVersionAtLeast(ver string, wantMajor, wantMinor int) bool {
+	return clientVersionAtLeast(ver, wantMajor, wantMinor)
+}
+
 // defaultWorkBuddyUAFor 组装默认客户端出站 UA（官方桌面端 RestOperations 层形状）：
 // `WorkBuddy/<clientVersion> <platform>/<clientVersion> CLI/<cliVersion>`。
 // 平台段（第二段）品牌按 realm 切换，取 product.json 的 applicationName
@@ -235,6 +284,15 @@ func (c *Client) resolveDeviceToken(a *auth.Auth) string {
 	return ""
 }
 
+// DeviceTokenValue 返回全局兜底的 X-Device-Token（config upstream.device_token /
+// device_token_file）；面板登录流程（internal/panel/login.go）复用同一来源。
+func (c *Client) DeviceTokenValue() string {
+	if c == nil {
+		return ""
+	}
+	return c.resolveDeviceToken(nil)
+}
+
 // injectDeviceToken 在 req 注入 X-Device-Token 头（仅当取到非空 token）。
 func (c *Client) injectDeviceToken(req *http.Request, a *auth.Auth) {
 	if tok := c.resolveDeviceToken(a); tok != "" {
@@ -260,32 +318,6 @@ func injectStainless(req *http.Request) {
 	req.Header.Set("x-stainless-runtime-version", stainlessRuntimeVersion)
 }
 
-// acpOnce/acpID 本进程的 acp-connection-id（进程级惰性生成一次：一次部署=一个
-// 网关连接，语义上比逐请求新值更贴近官方——官方每个连接内恒定，不会每请求换）。
-// 包级而非 Client 实例字段：同一网关进程内 CN/global 双域 Client 共享同一 ID，
-// 对齐官方"一个 agent 连接一个 ID"；sync.Once 保证并发安全且只生成一次。
-var (
-	acpOnce sync.Once
-	acpID   string
-)
-
-// acpConnID 返回本进程的 acp-connection-id（ACP = agent-client-protocol 连接标识，
-// 官方桌面端每个本地 agent 连接一个 UUIDv7，形如
-// `01a180b4-1035-76a0-9af0-60e38e012500`）。进程级惰性生成一次。
-func acpConnID() string {
-	acpOnce.Do(func() {
-		acpID = session.NewUUIDv7()
-	})
-	return acpID
-}
-
-// injectACP 注入 acp-connection-id（仅 chat 路径；官方其他端点不带）。
-func (c *Client) injectACP(req *http.Request) {
-	if id := acpConnID(); id != "" {
-		req.Header.Set("acp-connection-id", id)
-	}
-}
-
 // CommonHeaders 设置所有 API 共享的请求头。
 //
 // **减法原则（2026-10-28 真机抓包基线）**：官方桌面端是 Electron/Node 层出站，
@@ -300,14 +332,13 @@ func (c *Client) CommonHeaders(req *http.Request, a *auth.Auth) {
 	// 上游只看 body.stream 决定是否 SSE），见 ChatHeaders。
 	req.Header.Set("Accept", "application/json")
 	req.Header.Set("User-Agent", c.userAgent(a))
-	// X-CodeBuddy-Request: 1（官方客户端风控闸门头，所有 API 请求必带，D1）。
-	req.Header.Set("X-CodeBuddy-Request", "1")
 	// X-Product: SaaS（= deploymentType，官方全量请求 111/134 命中，恒 SaaS）。
 	req.Header.Set("X-Product", "SaaS")
 	// X-Domain 声明域（官方全量请求 166/166 命中），取值恒等于本次请求的 Host
 	// （见 realmDomainFor：base host 优先，落盘 domain 次之）。
 	req.Header.Set("X-Domain", c.realmDomainFor(a, c.chatBase(a)))
 	c.injectXClientHeaders(req, a)
+	c.injectIDEVersionHeaders(req, a)
 }
 
 // injectXClientHeaders 注入 X-Client-Version / X-Client-Platform / X-Client-Product。
@@ -335,6 +366,22 @@ func (c *Client) injectXClientHeaders(req *http.Request, a *auth.Auth) {
 	req.Header.Set("X-Client-Version", ver)
 	req.Header.Set("X-Client-Platform", "windows")
 	req.Header.Set("X-Client-Product", product)
+}
+
+// injectIDEVersionHeaders 注入 X-IDE-Version / X-Product-Version。
+// 真机抓包（2026-12-31）：CN 5.14.2 的 CLI/daemon 全量请求（report/billing/auth/account 等）
+// 都带 `X-IDE-Version: 5.14.2` + `X-Product-Version: 5.14.2`；国际 5.13.4 一条都不带
+// （其桌面 client-identity.js 无 buildDaemonClientVersionHeaders 逻辑）。按 >= 5.14 门控，
+// 与 X-Client-* 的 >= 5.11 门控同理：后续版本升上去自动生效。
+// 注意 chat 路径只带 X-IDE-Version（由 injectAttribution 设置），ChatHeaders 会删除
+// 这里下发的 X-Product-Version 以对齐官方 chat 形态。
+func (c *Client) injectIDEVersionHeaders(req *http.Request, a *auth.Auth) {
+	ver := c.clientVersionFor(a)
+	if !clientVersionAtLeast(ver, 5, 14) {
+		return
+	}
+	req.Header.Set("X-IDE-Version", ver)
+	req.Header.Set("X-Product-Version", ver)
 }
 
 // clientVersionAtLeast 解析 `major.minor[.patch]` 并比较（官方版本号恒为三段数字；
@@ -368,12 +415,6 @@ func acceptLanguageFor(a *auth.Auth) string {
 	return "zh-CN"
 }
 
-// injectCodeBuddyRequest 在 req 注入 X-CodeBuddy-Request: 1。
-// billing 域未走 CommonHeaders，单独注入保证全出站覆盖（D1）。
-func (c *Client) injectCodeBuddyRequest(req *http.Request) {
-	req.Header.Set("X-CodeBuddy-Request", "1")
-}
-
 // ChatMeta 一次 chat 出站的会话头族元数据（issue #35：后台按 X-Conversation-Request-ID
 // 聚合请求，官方客户端一次 user send 内所有 tool call/重试/换号复用同一个 ID）。
 // handler 在轮转循环外生成 conversationID / conversationRequestID，循环内每次出站
@@ -395,19 +436,30 @@ type ChatMeta struct {
 func (c *Client) ChatHeaders(req *http.Request, a *auth.Auth, clientIP string, meta ChatMeta) {
 	_ = clientIP // 废弃：不再透传客户端 IP（官方不发，见 config passthrough_ip）
 	c.CommonHeaders(req, a)
-	// 实测：官方 chat 请求 Accept 恒 application/json（上游按 body.stream 决定 SSE），
-	// 且只有 chat 路径带 X-Requested-With: XMLHttpRequest。
+	// 实测：官方 chat 请求 Accept 恒 application/json（上游按 body.stream 决定 SSE）。
+	// 5.14.2 真机抓包：chat 不再带 X-Requested-With（仅 /v3/config 仍有），
+	// 也不带 X-Product-Version（CommonHeaders 下发的在此删掉，只保留 X-IDE-Version）。
 	req.Header.Set("Accept", "application/json")
-	req.Header.Set("X-Requested-With", "XMLHttpRequest")
+	req.Header.Del("X-Product-Version")
 	// AccessToken 加锁快照：keepalive 定时刷新会在 a.mu 内改写它，锁外直读构成数据竞争
 	// （见 auth.AccessTokenValue 注释）。
 	if at := a.AccessTokenValue(); at != "" {
 		req.Header.Set("Authorization", "Bearer "+at)
+		req.Header.Set("X-Auth-Method", "bearer")
 	} else {
 		req.Header.Set("X-No-Authorization", "1")
 	}
 	if a.UID != "" {
 		req.Header.Set("X-User-Id", a.UID)
+		// X-Userinfo：官方 runIdentityHeaders 产物，base64(JSON{uin, owner_uin?, token_source})。
+		// 抓包形态：{"uin":"<uid>","token_source":"bearer"}（企业号带 owner_uin=<enterpriseId>）。
+		if b, err := json.Marshal(struct {
+			Uin         string `json:"uin"`
+			OwnerUin    string `json:"owner_uin,omitempty"`
+			TokenSource string `json:"token_source"`
+		}{Uin: a.UID, OwnerUin: a.EnterpriseID, TokenSource: "bearer"}); err == nil {
+			req.Header.Set("X-Userinfo", base64.StdEncoding.EncodeToString(b))
+		}
 	} else {
 		req.Header.Set("X-No-User-Id", "1")
 	}
@@ -420,9 +472,8 @@ func (c *Client) ChatHeaders(req *http.Request, a *auth.Auth, clientIP string, m
 	if a != nil && a.EnterpriseID != "" {
 		req.Header.Set("X-Enterprise-Id", a.EnterpriseID)
 	}
-	// 官方 openai-node 运行时指纹族 + ACP 连接标识（实测 chat 必带）。
+	// 官方 openai-node 运行时指纹族（实测 chat 必带；5.14.2 起不再带 acp-connection-id）。
 	injectStainless(req)
-	c.injectACP(req)
 	// 用量归属头：默认伪造桌面端指纹（ClientName 空按 realm 取 "WorkBuddy"/"WorkBuddy AI"）。
 	c.injectAttribution(req, a)
 	// 设备风控头：auth 每号 > config 全局 > 文件兜底；空则不注入。
@@ -493,9 +544,13 @@ func (c *Client) injectConversationHeaders(req *http.Request, a *auth.Auth, meta
 	req.Header.Set("b3", b3Trace+"-"+span+"-1-"+parentSpan)
 	// baggage / X-Agent-Runtime 两域都发（真机抓包：intl 5.8.4 **不带**，5.9.4 起
 	// 与 CN 5.11.3 一致地带上；升级后 intl chat 头族只多这两个，无减少）。
-	// baggage 的 buddyId/buddyName 官方置空串，两个 id 取自会话头族。
-	req.Header.Set("baggage", "buddyId=,buddyName=,codebuddy.session_id="+conversationID+
-		",codebuddy.conversation_request_id="+convReqID)
+	// 5.14.2 抓包 baggage 扩为 7 段：buddyId/buddyName 置空、prompt_request_id=traceID、
+	// client_send_time=毫秒时间戳、client_platform=pc、x-agent-intent=craft。
+	req.Header.Set("baggage", "buddyId=,buddyName=,workbuddy.prompt_request_id="+traceID+
+		",workbuddy.client_send_time="+strconv.FormatInt(time.Now().UnixMilli(), 10)+
+		",codebuddy.session_id="+conversationID+
+		",workbuddy.client_platform=pc,codebuddy.conversation_request_id="+convReqID+
+		",x-agent-intent=craft")
 	req.Header.Set("X-Agent-Runtime", "local-agent")
 }
 
@@ -559,6 +614,10 @@ func (c *Client) injectAttribution(req *http.Request, a *auth.Auth) {
 	req.Header.Set("X-Agent-Purpose", "conversation")
 	req.Header.Set("X-Agent-Intent", "craft")
 	req.Header.Set("X-Agent-Type", "main")
+	// 5.14.2 / 5.13.4 抓包与 CLI 源码（AGENT_CORE_HEADER/FEATURE_MODULE_HEADER）：
+	// 主对话带 X-Agent-Core=agent-cli + X-Feature-Module=task_local（auxiliary 标题请求为空）。
+	req.Header.Set("X-Agent-Core", "agent-cli")
+	req.Header.Set("X-Feature-Module", "task_local")
 	req.Header.Set("X-IDE-Name", ideName)
 	req.Header.Set("X-IDE-Type", ideName)
 	req.Header.Set("X-IDE-Version", c.clientVersionFor(a))
@@ -603,7 +662,6 @@ func (c *Client) BillingHeaders(req *http.Request, a *auth.Auth) {
 	// 与 chat 的严格 application/json 不同轨。
 	req.Header.Set("Accept", "application/json, text/plain, */*")
 	req.Header.Set("Content-Type", "application/json")
-	c.injectCodeBuddyRequest(req)
 	// Accept-Language 按 realm 切（D5，billing 域未走 CommonHeaders，单独注入）。
 	// 实测 billing/console 路径带该头（CN `zh`/`zh-CN`，intl `en`/`en-US`），chat 不带。
 	req.Header.Set("Accept-Language", acceptLanguageFor(a))
@@ -618,6 +676,7 @@ func (c *Client) BillingHeaders(req *http.Request, a *auth.Auth) {
 	req.Header.Set("X-Domain", c.realmDomainFor(a, c.billingBase(a)))
 	// X-Client-*：billing/portal 路径同样带（billing 域不走 CommonHeaders，单独注入）。
 	c.injectXClientHeaders(req, a)
+	c.injectIDEVersionHeaders(req, a)
 	if a.UID != "" {
 		req.Header.Set("X-User-Id", a.UID)
 	}

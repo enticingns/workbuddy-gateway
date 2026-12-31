@@ -60,23 +60,8 @@ RESULT=$("$LOGIN_BIN" poll) || {
 }
 
 TOKEN=$(echo "$RESULT" | python3 -c "import json,sys; print(json.load(sys.stdin)['access_token'])")
-TOKEN_SOURCE=$(WB2A_LOGIN_TOKEN="$TOKEN" python3 - <<'PYEOF'
-import base64, json, os
-tok = os.environ["WB2A_LOGIN_TOKEN"]
-try:
-    p = tok.split(".")[1]
-    p += "=" * (-len(p) % 4)
-    print(json.loads(base64.urlsafe_b64decode(p)).get("token_source", ""))
-except Exception:
-    print("")
-PYEOF
-)
-if [[ "$TOKEN_SOURCE" == "enterprise_switch" ]]; then
-    echo ""
-    echo "⚠ 检测到企业切换会话（token_source=enterprise_switch）：成长任务会被上游忽略，"
-    echo "  且会话可能随时失效导致 401；建议在浏览器退出企业切换后以个人身份重新登录。"
-    echo ""
-fi
+# 注：官方 CN 登录（手机号/微信）签发的 token claims 均带 token_source=enterprise_switch，
+# 属 console 登录页的正常形态，不再据此告警。
 REFRESH=$(echo "$RESULT" | python3 -c "import json,sys; print(json.load(sys.stdin)['refresh_token'])")
 EXPIRES_IN=$(echo "$RESULT" | python3 -c "import json,sys; print(json.load(sys.stdin)['expires_in'])")
 DOMAIN=$(echo "$RESULT" | python3 -c "import json,sys; print(json.load(sys.stdin).get('domain',''))")

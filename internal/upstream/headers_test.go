@@ -1,8 +1,10 @@
 package upstream
 
 import (
+	"encoding/base64"
 	"net/http"
 	"regexp"
+	"strings"
 	"testing"
 
 	"github.com/enticingns/workbuddy-gateway/internal/auth"
@@ -77,33 +79,41 @@ func chatHeaderNames(t *testing.T, a *auth.Auth) http.Header {
 
 // TestChatHeadersMatchCapturedBaseline chat 出站头族与真机抓包基线逐项对齐。
 //
-// 基线（2026-10-28 双域真实抓包，/v2/chat/completions）：
-//   - 必带：Accept=application/json、X-Requested-With、x-stainless-*（7）、
-//     X-Conversation-*、X-Root-Request-ID、X-Agent-Intent/Purpose/Type、
-//     X-IDE-Name/Type/Version、X-Product=SaaS、X-Private-Data、acp-connection-id、
-//     traceparent / b3 / X-B3-*（三套链路格式）、X-Domain。
+// 基线（2026-12-31 CN 5.14.2 / Global 5.13.4 真机抓包，/v2/chat/completions）：
+//   - 必带：Accept=application/json、x-stainless-*（7）、X-Conversation-*、
+//     X-Root-Request-ID、X-Agent-Intent/Purpose/Type、X-Agent-Core=agent-cli、
+//     X-Feature-Module=task_local、X-IDE-Name/Type/Version、X-Product=SaaS、
+//     X-Private-Data、X-Auth-Method=bearer、X-Userinfo=base64({uin,token_source})、
+//     traceparent / b3 / X-B3-*（三套链路格式）、X-Domain、baggage（7 段新格式）。
 //   - 绝不带：Origin、Referer、Accept-Language、X-Machine-ID、X-Session-ID、
-//     X-Forwarded-For、X-Real-IP、X-Client-IP（官方 Electron/Node 层一个都不发）。
+//     X-Forwarded-For、X-Real-IP、X-Client-IP（官方 Electron/Node 层一个都不发）；
+//     5.14.2 起还不再带 X-CodeBuddy-Request、X-Requested-With、acp-connection-id、
+//     X-Product-Version（chat 只带 X-IDE-Version）。
 //   - 分档：X-Private-Data 值 intl=true / CN=false；baggage / X-Agent-Runtime
 //     两域都带（intl 5.8.4 起先是例外，5.9.4 起已与 CN 一致）。
 func TestChatHeadersMatchCapturedBaseline(t *testing.T) {
 	mustHave := []string{
-		"Accept", "Content-Type", "X-Requested-With", "User-Agent",
-		"X-CodeBuddy-Request", "X-Product", "X-Domain", "X-User-Id",
+		"Accept", "Content-Type", "User-Agent",
+		"X-Product", "X-Domain", "X-User-Id",
+		"X-Auth-Method", "X-Userinfo",
 		"x-stainless-arch", "x-stainless-lang", "x-stainless-os",
 		"x-stainless-package-version", "x-stainless-retry-count",
 		"x-stainless-runtime", "x-stainless-runtime-version",
 		"X-Conversation-ID", "X-Conversation-Request-ID", "X-Conversation-Message-ID",
 		"X-Request-ID", "X-Root-Request-ID", "X-Trace-ID",
 		"traceparent", "b3", "X-B3-TraceId", "X-B3-SpanId", "X-B3-Sampled",
-		"acp-connection-id",
 		"X-Agent-Intent", "X-Agent-Purpose", "X-Agent-Type",
+		"X-Agent-Core", "X-Feature-Module",
 		"X-IDE-Name", "X-IDE-Type", "X-IDE-Version", "X-Private-Data",
+		"baggage", "X-Agent-Runtime",
+		"X-Client-Version", "X-Client-Platform", "X-Client-Product",
 	}
 	mustNotHave := []string{
 		"Origin", "Referer", "Accept-Language",
 		"X-Machine-ID", "X-Session-ID",
 		"X-Forwarded-For", "X-Real-IP", "X-Client-IP",
+		"X-CodeBuddy-Request", "X-Requested-With", "acp-connection-id",
+		"X-Product-Version",
 	}
 	cn := chatHeaderNames(t, testAuth())
 	for _, h := range mustHave {
@@ -122,9 +132,45 @@ func TestChatHeadersMatchCapturedBaseline(t *testing.T) {
 	if got := cn.Get("X-Private-Data"); got != "false" {
 		t.Errorf("CN X-Private-Data = %q, want false（5.11.3 起实测）", got)
 	}
-	if cn.Get("baggage") == "" || cn.Get("X-Agent-Runtime") != "local-agent" {
-		t.Errorf("CN 应带 baggage + X-Agent-Runtime: local-agent（5.11.3 起实测），got baggage=%q runtime=%q",
-			cn.Get("baggage"), cn.Get("X-Agent-Runtime"))
+	if got := cn.Get("X-Agent-Core"); got != "agent-cli" {
+		t.Errorf("X-Agent-Core = %q, want agent-cli", got)
+	}
+	if got := cn.Get("X-Feature-Module"); got != "task_local" {
+		t.Errorf("X-Feature-Module = %q, want task_local", got)
+	}
+	if got := cn.Get("X-Auth-Method"); got != "bearer" {
+		t.Errorf("X-Auth-Method = %q, want bearer", got)
+	}
+	if got := cn.Get("X-IDE-Version"); got != "5.14.2" {
+		t.Errorf("CN X-IDE-Version = %q, want 5.14.2", got)
+	}
+	// X-Userinfo = base64({"uin":"<uid>","token_source":"bearer"})，企业号追加 owner_uin。
+	if raw, err := base64.StdEncoding.DecodeString(cn.Get("X-Userinfo")); err != nil {
+		t.Errorf("X-Userinfo not base64: %v", err)
+	} else if string(raw) != `{"uin":"u1","token_source":"bearer"}` {
+		t.Errorf("X-Userinfo = %s, want {\"uin\":\"u1\",\"token_source\":\"bearer\"}", raw)
+	}
+	ent := chatHeaderNames(t, &auth.Auth{UID: "u1", AccessToken: "at", EnterpriseID: "ent-1"})
+	if raw, err := base64.StdEncoding.DecodeString(ent.Get("X-Userinfo")); err != nil {
+		t.Errorf("enterprise X-Userinfo not base64: %v", err)
+	} else if string(raw) != `{"uin":"u1","owner_uin":"ent-1","token_source":"bearer"}` {
+		t.Errorf("enterprise X-Userinfo = %s, want owner_uin included", raw)
+	}
+	// baggage 7 段新格式：prompt_request_id / client_send_time / client_platform / x-agent-intent。
+	bag := cn.Get("baggage")
+	for _, want := range []string{
+		"buddyId=,buddyName=,workbuddy.prompt_request_id=",
+		",workbuddy.client_send_time=",
+		",codebuddy.session_id=",
+		",workbuddy.client_platform=pc,codebuddy.conversation_request_id=",
+		",x-agent-intent=craft",
+	} {
+		if !strings.Contains(bag, want) {
+			t.Errorf("baggage = %q, missing %q", bag, want)
+		}
+	}
+	if cn.Get("X-Agent-Runtime") != "local-agent" {
+		t.Errorf("CN 应带 X-Agent-Runtime: local-agent（5.11.3 起实测），got %q", cn.Get("X-Agent-Runtime"))
 	}
 	// 链路三套格式同源：traceparent/b3 必须复用 X-B3-TraceId/SpanId/ParentSpanId。
 	// b3 单头带第 4 段父 span（intl 5.11.4 真机实测形态：trace-span-1-parent）。
@@ -156,9 +202,15 @@ func TestChatHeadersMatchCapturedBaseline(t *testing.T) {
 	if got := cn.Get("X-Domain"); got != domainCN {
 		t.Errorf("CN X-Domain = %q, want %q", got, domainCN)
 	}
-	// acp-connection-id 进程内恒定（一个连接一个 ID），不是逐请求新值。
-	if a, b := cn.Get("acp-connection-id"), gl.Get("acp-connection-id"); a != b {
-		t.Errorf("acp-connection-id 应进程级恒定，got %q vs %q", a, b)
+	// 国际 5.13.4 < 5.14：chat 仍带 X-IDE-Version（injectAttribution 设置），但不带 X-Product-Version。
+	if got := gl.Get("X-Product-Version"); got != "" {
+		t.Errorf("global 5.13.4 chat 不应带 X-Product-Version, got %q", got)
+	}
+	if got := gl.Get("X-Agent-Core"); got != "agent-cli" {
+		t.Errorf("global X-Agent-Core = %q, want agent-cli", got)
+	}
+	if got := gl.Get("X-Auth-Method"); got != "bearer" {
+		t.Errorf("global X-Auth-Method = %q, want bearer", got)
 	}
 }
 
@@ -299,6 +351,47 @@ func TestXClientHeadersGatedByVersion(t *testing.T) {
 	(&Client{}).BillingHeaders(breq, &auth.Auth{UID: "u5", AccessToken: "at"})
 	if got := breq.Header.Get("X-Client-Version"); got != "5.14.2" {
 		t.Errorf("billing X-Client-Version = %q, want 5.14.2", got)
+	}
+	if got := breq.Header.Get("X-IDE-Version"); got != "5.14.2" {
+		t.Errorf("billing X-IDE-Version = %q, want 5.14.2", got)
+	}
+	if got := breq.Header.Get("X-Product-Version"); got != "5.14.2" {
+		t.Errorf("billing X-Product-Version = %q, want 5.14.2", got)
+	}
+	if got := breq.Header.Get("X-CodeBuddy-Request"); got != "" {
+		t.Errorf("billing 不应再带 X-CodeBuddy-Request, got %q", got)
+	}
+}
+
+// TestIDEVersionHeadersGatedByVersion 断言 X-IDE-Version / X-Product-Version 按版本门控
+// （2026-12-31 抓包：CN 5.14.2 全量请求带两个；Global 5.13.4 一条都不带）。
+func TestIDEVersionHeadersGatedByVersion(t *testing.T) {
+	cases := []struct {
+		name     string
+		client   *Client
+		auth     *auth.Auth
+		wantIDE  string
+		wantProd string
+	}{
+		{"CN 默认 5.14.2 → 两头都带", &Client{}, &auth.Auth{UID: "u1", AccessToken: "at"}, "5.14.2", "5.14.2"},
+		{"global 默认 5.13.4 → 都不带", &Client{}, &auth.Auth{UID: "u2", AccessToken: "at", Domain: "www.workbuddy.ai"}, "", ""},
+		{"CN 显式 5.13.9 → 都不带", &Client{ClientVersion: "5.13.9"}, &auth.Auth{UID: "u3", AccessToken: "at"}, "", ""},
+		{"CN 显式 5.15.0 → 两头都带", &Client{ClientVersion: "5.15.0"}, &auth.Auth{UID: "u4", AccessToken: "at"}, "5.15.0", "5.15.0"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			req, _ := http.NewRequest(http.MethodGet, "https://example.com/v2/plugin/account", nil)
+			tc.client.CommonHeaders(req, tc.auth)
+			if got := req.Header.Get("X-IDE-Version"); got != tc.wantIDE {
+				t.Errorf("X-IDE-Version = %q, want %q", got, tc.wantIDE)
+			}
+			if got := req.Header.Get("X-Product-Version"); got != tc.wantProd {
+				t.Errorf("X-Product-Version = %q, want %q", got, tc.wantProd)
+			}
+			if got := req.Header.Get("X-CodeBuddy-Request"); got != "" {
+				t.Errorf("CommonHeaders 不应带 X-CodeBuddy-Request, got %q", got)
+			}
+		})
 	}
 }
 

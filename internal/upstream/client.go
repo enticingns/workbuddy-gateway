@@ -2065,7 +2065,6 @@ func (c *Client) fetchV3ConfigModelMap(a *auth.Auth, ua string) (map[string]Mode
 		req.Header.Set("X-Domain", v3ConfigDomain(a, c.chatBase(a)))
 		req.Header.Set("X-Product", "SaaS")
 		req.Header.Set("User-Agent", ua)
-		c.injectCodeBuddyRequest(req)
 		return req, nil
 	})
 	if err != nil {

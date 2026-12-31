@@ -105,10 +105,12 @@ exe 为单文件自包含（面板前端已 embed），拷到任意 Windows 机�
 > 自己的 system prompt，客户端原文不上传），实测可将该错误降到 0。
 
 > **出站身份**：默认值即「官方桌面端逐头对齐」（UA / `X-IDE-*` / `X-Product` / 会话头族 /
-> `x-stainless-*` / `traceparent`+`b3` / `acp-connection-id` / gzip body），且**不再发送**
-> 官方客户端从不发送的头（`Origin` / `Referer` / `Accept-Language` / `X-Machine-ID` /
-> `X-Session-ID` / IP 透传）。改 `client_version` / `cli_version` / `user_agent` 之前请先看
-> `CHANGELOG.md` 的实测记录——版本号不是越新越好，要与安装包内嵌 CLI 同轨。
+> `x-stainless-*` / `X-Agent-Core` / `X-Feature-Module` / `X-Auth-Method` / `X-Userinfo` /
+> `traceparent`+`b3` / gzip body；CN ≥ 5.14 另带 `X-IDE-Version`+`X-Product-Version`），且
+> **不再发送**官方客户端从不发送的头（`Origin` / `Referer` / `Accept-Language` /
+> `X-Machine-ID` / `X-Session-ID` / `X-CodeBuddy-Request` / `acp-connection-id` / IP 透传）。
+> 改 `client_version` / `cli_version` / `user_agent` 之前请先看 `CHANGELOG.md` 的实测记录——
+> 版本号不是越新越好，要与安装包内嵌 CLI 同轨。
 
 > **海外服务器 + 国内版账号**：到 `copilot.tencent.com` 的 TLS 握手可能被重置，把
 > `cn.chat_base` 指到 `https://www.workbuddy.cn` 即可（`billing_base` 留空走默认）。
@@ -118,10 +120,13 @@ exe 为单文件自包含（面板前端已 embed），拷到任意 Windows 机�
 **Web 面板（推荐，全平台）**：打开 `http://<host>:7863/panel/` → 右上「添加账号」→ 浏览器完成
 授权 → 凭证自动落盘 `auths/workbuddy-<uid>.json` → **热加载进池，无需重启**，顺带完成首次签到。
 
-> **登录时请确认浏览器已退出「企业切换」**：若浏览器处于企业空间上下文，签发的 token 会带
-> `token_source=enterprise_switch`，面板会在「已添加」提示中显式告警（成长任务被上游忽略，
-> 且会话可能随时被吊销导致 401）。遇到 401 时网关会自动强制 refresh 一次并重试；refresh 返回
-> `invalid_grant / refresh token revoked` 时立即禁用该号并轮换，重新以个人身份登录即可恢复。
+> **登录端点与 token claims**：面板登录链接已对齐官方客户端 2026-12-31 抓包——CN 走
+> `https://www.workbuddy.cn/v2/plugin/auth/state?platform=workbuddy`，Global 走
+> `https://www.workbuddy.ai/v2/plugin/auth/state?platform=workbuddy-ai`，并按官方头族请求。
+> 官方 CN 登录（手机号 / 微信扫码）签发的 token claims 均带 `token_source=enterprise_switch`
+> （console 登录页的固有形态），属正常现象，面板不再据此告警或要求重登。遇到 401 时网关会
+> 自动强制 refresh 一次并重试；refresh 返回 `invalid_grant / refresh token revoked` 时立即
+> 禁用该号并轮换。
 
 **命令行（Linux / macOS，需 bash + python3）**：
 
