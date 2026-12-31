@@ -222,7 +222,8 @@ func TestXDomainFollowsHost(t *testing.T) {
 //   - intl 5.11.4：全部请求都带 `5.11.4` / `windows` / `workbuddy-ai`
 //     （11-21 启动期 57 条全命中，含 /v2/report、billing）；
 //   - 两域 5.12.3：门控不变（>= 5.11 即下发），版本段自动取 5.12.3；
-//   - CN 5.13.2 / intl 5.12.3（12-19）：门控不变，版本段各自取实际版本。
+//   - CN 5.13.2 / intl 5.12.3（12-19）：门控不变，版本段各自取实际版本；
+//   - CN 5.14.2 / intl 5.13.4（12-31）：门控不变，版本段各自取实际版本。
 func TestXClientHeadersGatedByVersion(t *testing.T) {
 	cases := []struct {
 		name     string
@@ -232,17 +233,17 @@ func TestXClientHeadersGatedByVersion(t *testing.T) {
 		wantProd string
 	}{
 		{
-			name:     "CN 默认 5.13.2 → 带三头",
+			name:     "CN 默认 5.14.2 → 带三头",
 			client:   &Client{},
 			auth:     &auth.Auth{UID: "u1", AccessToken: "at"},
-			wantVer:  "5.13.2",
+			wantVer:  "5.14.2",
 			wantProd: "WorkBuddy",
 		},
 		{
-			name:     "intl 默认 5.12.3 → 带三头，产品段 workbuddy-ai",
+			name:     "intl 默认 5.13.4 → 带三头，产品段 workbuddy-ai",
 			client:   &Client{},
 			auth:     &auth.Auth{UID: "u2", AccessToken: "at", Domain: "www.workbuddy.ai"},
-			wantVer:  "5.12.3",
+			wantVer:  "5.13.4",
 			wantProd: "workbuddy-ai",
 		},
 		{
@@ -296,8 +297,8 @@ func TestXClientHeadersGatedByVersion(t *testing.T) {
 		t.Fatalf("new request: %v", err)
 	}
 	(&Client{}).BillingHeaders(breq, &auth.Auth{UID: "u5", AccessToken: "at"})
-	if got := breq.Header.Get("X-Client-Version"); got != "5.13.2" {
-		t.Errorf("billing X-Client-Version = %q, want 5.13.2", got)
+	if got := breq.Header.Get("X-Client-Version"); got != "5.14.2" {
+		t.Errorf("billing X-Client-Version = %q, want 5.14.2", got)
 	}
 }
 

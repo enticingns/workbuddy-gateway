@@ -5,6 +5,38 @@
 
 ---
 
+## 2026-12-31：v1.17.4-panel · 客户端版本同步到 CN 5.14.2 / CLI 2.191.1、国际 5.13.4 / CLI 2.185.0
+
+### 版本核对（官方更新接口为准）
+
+| | CN | 国际 |
+|---|---|---|
+| 桌面端 | 5.13.2 → **5.14.2**（`5.14.2.47758149-37286fcc`） | 5.12.3 → **5.13.4**（`5.13.4.47406245-82cc282b`） |
+| 内嵌 CLI | 2.185.0 → **2.191.1** | 2.181.0 → **2.185.0** |
+| commit | `37286fcc2f08c56efb9843e864fdaa3db7d547d6` | `82cc282b2b5e822760b39059de5cc49f834915c5` |
+| 上报 `releaseDate` | `1798454610358` | `1798101950150` |
+
+- 官方 `saas/version.json` 的 `stable` 仍分别写 5.13.2 / 5.12.3（CN `gray.latest=5.14.2`，
+  ratio=50，且账号在更新接口可拿到 5.14.2）；客户端自动更新走 `/v2/update`：
+  CN 带账号 `x-user-id` 返回 5.14.2，国际（`www.workbuddy.ai/v2/update`）对 5.12.3 返回 5.13.4。
+- 两个安装包 SHA256 与更新接口 `sha256hash` 逐位一致，本地已完成 CN 5.14.2、国际 5.13.4 静默升级
+  （`D:\workbuddy cn\versions\5.14.2`、`D:\workbuddy ai\versions\5.13.4`，注册表版本同步更新）。
+- 安装包解包核对：`product.json` 的 `genieVersion` / `commit` / `date` 与上表一致；
+  `cli/package.json` 的 `version` 为 2.191.1 / 2.185.0；两端 Electron 均为 `37.10.3-47`，
+  Node 仍为 v22.21.1；CLI 内 openai SDK 仍为 `7.39.0`。
+- 桌面壳 `buildVlmGatewayHeaders`（`WorkBuddy/<ver> WorkBuddy/<ver> CLI/<cli>`）与
+  CLI 出站头族（`X-Client-*`、会话头、B3/traceparent/baggage、`x-stainless-*`）与上一版一致，
+  无新增/删除头。
+
+### 代码
+
+- `internal/upstream/headers.go`：CN 默认改为 `5.14.2` / CLI `2.191.1`；国际改为 `5.13.4` / CLI `2.185.0`。
+- `internal/upstream/desktop.go`：两域 `commit` / `releaseDate` 换成新版本值。
+- 同步更新 `headers_test.go`、`desktop_test.go`、`useragent_test.go`、`shortua_test.go`、
+  `README.md` 与配置注释；版本号升至 `1.17.4-panel`。
+
+---
+
 ## 2026-12-27：v1.17.3-panel · 面板登录链接按「个人账户 / 企业用户」拆分（CN / Global 四入口）
 
 - 添加账号弹窗改为 CN / Global 两个分区，每个分区提供「生成个人账户登录链接」与
